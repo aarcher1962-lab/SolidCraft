@@ -1,0 +1,82 @@
+{
+  "en": {
+    "cmd.parts.mcmaster": "Insert McMaster-Carr Component",
+    "help.parts.mcmaster": "Opens the McMaster-Carr catalog in a panel over the window. Open a part's product detail, choose the 3-D STEP model and click Save: the part is inserted as a new component, the panel closes and Move starts on it so you can place it. Use it to add bought hardware such as screws, bearings and brackets from a supplier's real models.",
+    "ui.mcmaster.download_failed": "The download from McMaster-Carr did not finish. Try Save again.",
+    "ui.mcmaster.failed": "The McMaster-Carr panel could not open: {error}",
+    "ui.mcmaster.hint": "Open a part's product detail, choose 3-D STEP and click Save to insert it.",
+    "ui.mcmaster.loading": "Loading McMaster-Carr…",
+    "ui.mcmaster.not_step": "That file is not a STEP model. Choose 3-D STEP, then click Save.",
+    "ui.mcmaster.opened_in_browser": "McMaster-Carr opened in your browser. Save a part's STEP model there, then insert it with Insert STEP."
+  },
+  "ar": {
+    "cmd.parts.mcmaster": "إدراج مكوّن من McMaster-Carr",
+    "help.parts.mcmaster": "يفتح كتالوج McMaster-Carr في لوحة فوق النافذة. افتح تفاصيل المنتج لقطعة، واختر نموذج STEP ثلاثي الأبعاد وانقر حفظ: تُدرج القطعة كمكوّن جديد، وتُغلق اللوحة ويبدأ النقل عليها لتضعها في مكانها. استخدمه لإضافة قطع جاهزة مثل البراغي والمحامل والدعامات من نماذج المورّد الحقيقية.",
+    "ui.mcmaster.download_failed": "لم يكتمل التنزيل من McMaster-Carr. حاول الحفظ مرة أخرى.",
+    "ui.mcmaster.failed": "تعذّر فتح لوحة McMaster-Carr: {error}",
+    "ui.mcmaster.hint": "افتح تفاصيل المنتج لقطعة، واختر STEP ثلاثي الأبعاد وانقر حفظ لإدراجها.",
+    "ui.mcmaster.loading": "جارٍ تحميل McMaster-Carr…",
+    "ui.mcmaster.not_step": "هذا الملف ليس نموذج STEP. اختر STEP ثلاثي الأبعاد ثم انقر حفظ.",
+    "ui.mcmaster.opened_in_browser": "فُتح McMaster-Carr في متصفحك. احفظ نموذج STEP للقطعة هناك، ثم أدرجه باستخدام إدراج STEP."
+  },
+  "de": {
+    "cmd.parts.mcmaster": "McMaster-Carr-Komponente einfügen",
+    "help.parts.mcmaster": "Öffnet den McMaster-Carr-Katalog in einem Bereich über dem Fenster. Öffnen Sie die Produktdetails eines Teils, wählen Sie das 3D-STEP-Modell und klicken Sie auf Speichern: Das Teil wird als neue Komponente eingefügt, der Bereich schließt sich und Verschieben startet darauf, damit Sie es platzieren können. Damit fügen Sie Kaufteile wie Schrauben, Lager und Halter aus echten Modellen eines Lieferanten hinzu.",
+    "ui.mcmaster.download_failed": "Der Download von McMaster-Carr wurde nicht abgeschlossen. Versuchen Sie erneut zu speichern.",
+    "ui.mcmaster.failed": "Der McMaster-Carr-Bereich konnte nicht geöffnet werden: {error}",
+    "ui.mcmaster.hint": "Öffnen Sie die Produktdetails eines Teils, wählen Sie 3D-STEP und klicken Sie auf Speichern, um es einzufügen.",
+    "ui.mcmaster.loading": "McMaster-Carr wird geladen…",
+    "ui.mcmaster.not_step": "Diese Datei ist kein STEP-Modell. Wählen Sie 3D-STEP und klicken Sie dann auf Speichern.",
+    "ui.mcmaster.opened_in_browser": "McMaster-Carr wurde in Ihrem Browser geöffnet. Speichern Sie dort das STEP-Modell eines Teils und fügen Sie es dann mit STEP einfügen ein."
+  },
+  "he": {
+    "cmd.parts.mcmaster": "הוספת רכיב מ-McMaster-Carr",
+    "help.parts.mcmaster": "פותח את קטלוג McMaster-Carr בלוח מעל החלון. פתחו את פרטי המוצר של חלק, בחרו את מודל ה-STEP התלת-ממדי ולחצו שמירה: החלק נוסף כרכיב חדש, הלוח נסגר והזזה מתחילה עליו כדי שתמקמו אותו. השתמשו בזה כדי להוסיף חומרה קנויה כמו ברגים, מסבים ותושבות מהמודלים האמיתיים של הספק.",
+    "ui.mcmaster.download_failed": "ההורדה מ-McMaster-Carr לא הושלמה. נסו לשמור שוב.",
+    "ui.mcmaster.failed": "לא ניתן היה לפתוח את לוח McMaster-Carr: {error}",
+    "ui.mcmaster.hint": "פתחו את פרטי המוצר של חלק, בחרו STEP תלת-ממדי ולחצו שמירה כדי להוסיף אותו.",
+    "ui.mcmaster.loading": "טוען את McMaster-Carr…",
+    "ui.mcmaster.not_step": "הקובץ הזה אינו מודל STEP. בחרו STEP תלת-ממדי ואז לחצו שמירה.",
+    "ui.mcmaster.opened_in_browser": "McMaster-Carr נפתח בדפדפן. שמרו שם את מודל ה-STEP של החלק, ואז הוסיפו אותו עם הוספת STEP."
+  },
+  "ja": {
+    "cmd.parts.mcmaster": "McMaster-Carr コンポーネントを挿入",
+    "help.parts.mcmaster": "McMaster-Carr のカタログをウィンドウ上のパネルで開きます。部品の製品詳細を開き、3D STEP モデルを選んで保存をクリックすると、部品が新しいコンポーネントとして挿入され、パネルが閉じて移動が始まるので配置できます。ねじ、ベアリング、ブラケットなどの購入部品を、サプライヤーの実際のモデルから追加するときに使います。",
+    "ui.mcmaster.download_failed": "McMaster-Carr からのダウンロードが完了しませんでした。もう一度保存してください。",
+    "ui.mcmaster.failed": "McMaster-Carr パネルを開けませんでした: {error}",
+    "ui.mcmaster.hint": "部品の製品詳細を開き、3D STEP を選んで保存をクリックすると挿入されます。",
+    "ui.mcmaster.loading": "McMaster-Carr を読み込んでいます…",
+    "ui.mcmaster.not_step": "このファイルは STEP モデルではありません。3D STEP を選んでから保存をクリックしてください。",
+    "ui.mcmaster.opened_in_browser": "McMaster-Carr をブラウザーで開きました。そこで部品の STEP モデルを保存し、STEP を挿入で挿入してください。"
+  },
+  "ko": {
+    "cmd.parts.mcmaster": "McMaster-Carr 구성 요소 삽입",
+    "help.parts.mcmaster": "McMaster-Carr 카탈로그를 창 위의 패널에서 엽니다. 부품의 제품 상세 정보를 열고 3D STEP 모델을 선택한 뒤 저장을 클릭하면 부품이 새 구성 요소로 삽입되고, 패널이 닫히며 이동이 시작되어 배치할 수 있습니다. 나사, 베어링, 브래킷 같은 구매 부품을 공급업체의 실제 모델로 추가할 때 사용합니다.",
+    "ui.mcmaster.download_failed": "McMaster-Carr에서 다운로드가 완료되지 않았습니다. 다시 저장해 보세요.",
+    "ui.mcmaster.failed": "McMaster-Carr 패널을 열 수 없습니다: {error}",
+    "ui.mcmaster.hint": "부품의 제품 상세 정보를 열고 3D STEP을 선택한 뒤 저장을 클릭하면 삽입됩니다.",
+    "ui.mcmaster.loading": "McMaster-Carr 불러오는 중…",
+    "ui.mcmaster.not_step": "이 파일은 STEP 모델이 아닙니다. 3D STEP을 선택한 뒤 저장을 클릭하세요.",
+    "ui.mcmaster.opened_in_browser": "McMaster-Carr가 브라우저에서 열렸습니다. 그곳에서 부품의 STEP 모델을 저장한 뒤 STEP 삽입으로 삽입하세요."
+  },
+  "vi": {
+    "cmd.parts.mcmaster": "Chèn thành phần McMaster-Carr",
+    "help.parts.mcmaster": "Mở danh mục McMaster-Carr trong một bảng phía trên cửa sổ. Mở chi tiết sản phẩm của một linh kiện, chọn mô hình STEP 3D và nhấp Lưu: linh kiện được chèn thành một thành phần mới, bảng đóng lại và lệnh Di chuyển bắt đầu trên nó để bạn đặt vào vị trí. Dùng lệnh này để thêm linh kiện mua sẵn như vít, ổ bi và giá đỡ từ mô hình thật của nhà cung cấp.",
+    "ui.mcmaster.download_failed": "Tải xuống từ McMaster-Carr chưa hoàn tất. Hãy thử Lưu lại.",
+    "ui.mcmaster.failed": "Không thể mở bảng McMaster-Carr: {error}",
+    "ui.mcmaster.hint": "Mở chi tiết sản phẩm của một linh kiện, chọn STEP 3D và nhấp Lưu để chèn.",
+    "ui.mcmaster.loading": "Đang tải McMaster-Carr…",
+    "ui.mcmaster.not_step": "Tệp này không phải là mô hình STEP. Hãy chọn STEP 3D rồi nhấp Lưu.",
+    "ui.mcmaster.opened_in_browser": "McMaster-Carr đã mở trong trình duyệt. Hãy lưu mô hình STEP của linh kiện ở đó, rồi chèn bằng Chèn STEP."
+  },
+  "zh": {
+    "cmd.parts.mcmaster": "插入 McMaster-Carr 组件",
+    "help.parts.mcmaster": "在窗口上方的面板中打开 McMaster-Carr 目录。打开零件的产品详情，选择 3D STEP 模型并点击保存：零件会作为新组件插入，面板关闭，并对它启动移动以便放置。用它从供应商的真实模型添加外购件，例如螺钉、轴承和支架。",
+    "ui.mcmaster.download_failed": "从 McMaster-Carr 的下载未完成。请再次保存。",
+    "ui.mcmaster.failed": "无法打开 McMaster-Carr 面板：{error}",
+    "ui.mcmaster.hint": "打开零件的产品详情，选择 3D STEP 并点击保存即可插入。",
+    "ui.mcmaster.loading": "正在加载 McMaster-Carr…",
+    "ui.mcmaster.not_step": "该文件不是 STEP 模型。请选择 3D STEP，然后点击保存。",
+    "ui.mcmaster.opened_in_browser": "已在浏览器中打开 McMaster-Carr。请在那里保存零件的 STEP 模型，然后用插入 STEP 插入。"
+  }
+}

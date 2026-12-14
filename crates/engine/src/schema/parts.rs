@@ -403,3 +403,16 @@ pub struct ResizedPart {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
 }
+
+/// Show the McMaster-Carr catalog, to insert a part's STEP model. Takes nothing; the window's
+/// panel does the browsing, and a program gets the catalog's address.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct McMasterParams {}
+
+/// What `parts.mcmaster` returns: the catalog's address.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct McMasterCatalog {
+    /// The catalog's home page.
+    pub url: String,
+}

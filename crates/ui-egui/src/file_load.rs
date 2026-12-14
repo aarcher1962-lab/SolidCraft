@@ -153,6 +153,9 @@ pub struct Request {
     pub confined_active_design: bool,
     /// Control-channel cancellation ticket so `control.cancel` / disconnect can stop this load.
     pub(crate) ticket: Option<Arc<solidcraft_control::Ticket>>,
+    /// An insert from the McMaster-Carr panel: once in, its placement is selected and Move
+    /// starts on it ([`crate::mcmaster::place`]).
+    pub(crate) then_move: bool,
 }
 
 impl Request {
@@ -193,6 +196,7 @@ impl Request {
             configuration_document: None,
             confined_active_design: false,
             ticket: None,
+            then_move: false,
         }
     }
     fn request_cancelled(&self) -> bool {
@@ -1345,6 +1349,7 @@ pub fn control(app: &mut SolveApp, req: crate::control::ControlRequest) -> Optio
         configuration_document: None,
         confined_active_design,
         ticket: Some(Arc::clone(&req.ticket)),
+        then_move: false,
     };
     req.ticket.computing(request.kind.exports());
     let _ = begin_request(app, request);
@@ -3049,6 +3054,9 @@ fn land_now(app: &mut SolveApp, mut running: Running) {
                     }
                     if !request.insert() {
                         app.say_link_open_warning(&made.result);
+                    }
+                    if request.then_move {
+                        crate::mcmaster::place(app, &made.result);
                     }
                     request.answer(Ok(made.result));
                 }

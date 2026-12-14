@@ -35,6 +35,8 @@ mod device_lost;
 mod device_recovery;
 mod gpu_probe;
 #[cfg(target_os = "windows")]
+mod mcmaster_view;
+#[cfg(target_os = "windows")]
 mod native_crash;
 #[cfg(target_os = "macos")]
 mod native_crash_macos;
@@ -165,6 +167,9 @@ struct App {
     /// Brackets the touchpad's swipes (winit sends pixels only for it, #15353).
     #[cfg(target_os = "windows")]
     wheel_gestures: solidcraft_ui_egui::WebWheelGestures,
+    /// Insert McMaster-Carr Component's web page over the window.
+    #[cfg(target_os = "windows")]
+    mcmaster: mcmaster_view::McMasterView,
 }
 
 /// Flushes the stored settings with the background effect off; false when none was stored.
@@ -581,6 +586,15 @@ impl eframe::App for App {
         solidcraft_ui_egui::view_windows::prepare(&mut self.solve, ui.ctx());
         content_ui(&mut self.solve, ui);
         solidcraft_ui_egui::view_windows::show(&mut self.solve, ui.ctx(), frame.wgpu_render_state());
+        // After the frame's UI, which says where the McMaster-Carr panel's page is this frame.
+        #[cfg(target_os = "windows")]
+        {
+            let window: &dyn raw_window_handle::HasWindowHandle = match &self.native_window {
+                Some(window) => window.as_ref(),
+                None => &*frame,
+            };
+            self.mcmaster.sync(&mut self.solve, window, ui.ctx());
+        }
         self.solve.retain_view_pictures(frame.wgpu_render_state());
         // After the frame's UI, so a setting changed in it (Preferences' OK) is written now.
         let now = std::time::Instant::now();
@@ -2793,6 +2807,8 @@ pub fn run() -> eframe::Result {
             window_move,
             #[cfg(target_os = "windows")]
             wheel_gestures: solidcraft_ui_egui::WebWheelGestures::every_point_swipes(),
+            #[cfg(target_os = "windows")]
+            mcmaster: Default::default(),
         })
     };
     let mut kept = None;

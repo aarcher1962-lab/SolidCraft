@@ -207,6 +207,7 @@ mod look_at_tests;
 mod manage_dialogs_tests;
 mod material_card_review;
 mod material_editor;
+pub mod mcmaster;
 
 #[cfg(test)]
 mod measurement_ui_tests;
@@ -1293,6 +1294,8 @@ pub struct SolveApp {
     /// Settings put back at start because they kept SolidCraft from starting, one line each,
     /// shown until dismissed (`prefs::show_reset_notice`).
     pub settings_reset: Vec<prefs::SettingReset>,
+    /// Insert McMaster-Carr Component's panel (`mcmaster`): the host draws its web page.
+    pub mcmaster: mcmaster::McMaster,
     /// The last command was a big operation: autosave after it.
     pub big_operation: bool,
     /// Autosave interval (minutes; 0 = only after big operations). A preference.
@@ -1717,6 +1720,7 @@ impl SolveApp {
             msaa_compatibility: false,
             graphics_fallback: None,
             settings_reset: Vec::new(),
+            mcmaster: Default::default(),
             big_operation: false,
             autosave_minutes: 5.0,
             custom_titlebar: false,
@@ -3963,6 +3967,10 @@ impl SolveApp {
             self.pick_open_many_for(&["3mf", "stl", "obj", "ply", "glb", "gltf", "usd", "usda", "usdc", "usdz"], |app, paths| {
                 mesh_units::insert_chosen(app, paths);
             });
+            return;
+        }
+        if id == "parts.mcmaster" {
+            mcmaster::open(self);
             return;
         }
         if matches!(id, "file.insert_step" | "pointcloud.insert") {
@@ -6532,6 +6540,7 @@ impl SolveApp {
         plugin_menu::show(self, ui.ctx());
         stand_up::show(self, ui.ctx());
         prefs_notice::show(self, ui.ctx());
+        mcmaster::show(self, ui.ctx());
         file_load::show_refusal(self, ui.ctx());
         context_menu::show(self, ui.ctx());
         mouse_gesture::show(self, ui.ctx());

@@ -22,8 +22,8 @@ use solidcraft_kernel::threads as kernel_threads;
 use super::CommandSpec;
 use crate::params::{bad, direction3, num, str_, vec3};
 use crate::schema::parts::{
-    BoreOrigin, BorePick, BorePickKind, BoreSeat, InsertedPart, PartFamily, PartsInsertParams, PartsLibrary, PartsLibraryParams, PartsResizeParams,
-    PartsSeats, PartsSeatsParams, ResizedPart,
+    BoreOrigin, BorePick, BorePickKind, BoreSeat, InsertedPart, McMasterCatalog, McMasterParams, PartFamily, PartsInsertParams, PartsLibrary,
+    PartsLibraryParams, PartsResizeParams, PartsSeats, PartsSeatsParams, ResizedPart,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -32,6 +32,10 @@ const LIBRARY_CONTRACT: TypedContract<PartsLibraryParams> = TypedContract::new()
 const INSERT_CONTRACT: TypedContract<PartsInsertParams> = TypedContract::new();
 const RESIZE_CONTRACT: TypedContract<PartsResizeParams> = TypedContract::new();
 const SEATS_CONTRACT: TypedContract<PartsSeatsParams> = TypedContract::new();
+const MCMASTER_CONTRACT: TypedContract<McMasterParams> = TypedContract::new();
+
+/// The McMaster-Carr catalog Insert McMaster-Carr Component opens on.
+pub const MCMASTER_URL: &str = "https://www.mcmaster.com/";
 
 /// `auto_length`: a screw's length from the stack of its hole, and the same read for placed screws.
 #[path = "fastener_stack.rs"]
@@ -76,6 +80,12 @@ pub static COMMANDS: &[CommandSpec] = &[
          joint?, directions (each placement's head direction in the world, the one \
          chosen), and with at: occurrences, joints (one per pick, in pick order); hardness_class?, property_class?, length_mm?, warnings? (non-blocking)",
         ),
+    CommandSpec::new("parts.mcmaster", "Insert McMaster-Carr Component", crate::checked!("parts.mcmaster", mcmaster))
+        .icon("library")
+        .noundo()
+        .contract(&MCMASTER_CONTRACT)
+        .output(output_schema_for::<McMasterCatalog>)
+        .params("→ url: the McMaster-Carr catalog. From the ribbon it opens the catalog in a panel over the window (a browser elsewhere); a STEP model saved there is inserted with file.insert_step and placed with Move"),
     CommandSpec::new("parts.seats", "Resolve Fastener Seats", crate::checked!("parts.seats", resolve_seats))
         .icon("fastener")
         .noundo()
@@ -1970,6 +1980,11 @@ fn family_lengths(id: &str) -> Option<Vec<f64>> {
         "hex_cap_screw_inch" => Some(inch_lengths()),
         _ => None,
     }
+}
+
+/// `parts.mcmaster`: the catalog's address; the window does the browsing.
+fn mcmaster(_s: &mut Session, _p: &Value) -> Result<Value> {
+    reply("parts.mcmaster", McMasterCatalog { url: MCMASTER_URL.to_string() })
 }
 
 /// `parts.library`: the families, or with `family` one family's sizes (the rows of its table, in

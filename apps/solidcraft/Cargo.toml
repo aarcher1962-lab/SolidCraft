@@ -111,6 +111,9 @@ winit = { version = "0.30", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
+# Insert McMaster-Carr Component's web page over the window (src/mcmaster_view.rs): a WebView2
+# child window, the Edge engine Windows 10 and 11 already have (MIT OR Apache-2.0).
+wry = { version = "0.58", default-features = false }
 # The main window's handle for src/native_frame.rs (already in the tree through eframe and winit).
 raw-window-handle = "0.6"
 # Native crash capture (src/native_crash.rs): the exception filter, the faulting module, a minidump.
