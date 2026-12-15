@@ -34,6 +34,9 @@ pub struct McMaster {
     browser: Option<String>,
     /// Bumped each time the panel opens, so the host knows to load the catalog afresh.
     generation: u64,
+    /// An inserted model waiting for Move: the insert's reply, kept until the part has finished
+    /// loading and any "stand this part up?" offer is answered ([`landed`]).
+    placing: Option<Value>,
 }
 
 impl McMaster {
@@ -137,9 +140,25 @@ pub fn saved(app: &mut SolveApp, path: Option<PathBuf>, ok: bool) {
     }
 }
 
-/// A model saved from the catalog has landed: select its placement and start Move, so its widget
-/// shows on the part to put it where it goes.
-pub(crate) fn place(app: &mut SolveApp, result: &Value) {
+/// A model saved from the catalog has landed. Move starts on it once it is ready for it
+/// ([`ready_to_place`]): a STEP file from another program often brings the offer to stand the
+/// part up, which would take Move's place if Move started at once.
+pub(crate) fn landed(app: &mut SolveApp, result: &Value) {
+    app.mcmaster.placing = Some(result.clone());
+}
+
+/// The landed part has finished loading and no offer about it waits for an answer. The offer as
+/// a note (which goes by itself) does not hold Move back.
+fn ready_to_place(app: &SolveApp) -> bool {
+    !app.file_load.busy()
+        && !crate::open_meshing::active(app)
+        && app.stand_up_later.is_none()
+        && (app.stand_up.is_none() || crate::stand_up::note_pending(app))
+}
+
+/// Select the landed part's placement and start Move, so its widget shows on the part to put it
+/// where it goes.
+fn place(app: &mut SolveApp, result: &Value) {
     use solidcraft_engine::Sel;
     let bodies: Vec<String> = result
         .get("created_bodies")
@@ -166,6 +185,16 @@ pub(crate) fn place(app: &mut SolveApp, result: &Value) {
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     if let Some(url) = app.mcmaster.browser.take() {
         ctx.open_url(egui::OpenUrl::new_tab(url));
+    }
+    // Another tool started meanwhile: the person moved on, and Move does not take its place.
+    if app.mcmaster.placing.is_some() && app.dialog.is_some() {
+        app.mcmaster.placing = None;
+    }
+    if app.mcmaster.placing.is_some()
+        && ready_to_place(app)
+        && let Some(result) = app.mcmaster.placing.take()
+    {
+        place(app, &result);
     }
     if !app.mcmaster.open {
         app.mcmaster.page = None;
@@ -200,6 +229,47 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A STEP model saved from the catalog lands as a component with Move started on it, its
+    /// widget shown, whatever the import offers afterwards (another program's file).
+    #[test]
+    fn a_saved_model_is_inserted_and_moved() {
+        let dir = std::env::temp_dir().join(format!("solidcraft-mcmaster-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("91251A540.STEP");
+        let mut src = solidcraft_engine_app::session();
+        src.execute("solid.box", &json!({"length": 10, "width": 40, "height": 5})).unwrap();
+        src.execute("file.export", &json!({"path": path.to_string_lossy()})).unwrap();
+        // Another program's file, as McMaster-Carr's are.
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("'SolidCraft','SolidCraft'", "'SolidCraft','Example CAD'")).unwrap();
+
+        let mut h = crate::scenario::Harness::new();
+        h.app.mcmaster.set_native(true);
+        h.app.start("parts.mcmaster");
+        h.frames(2);
+        assert!(h.app.mcmaster.is_open());
+        saved(&mut h.app, Some(path.clone()), true);
+        assert!(!h.app.mcmaster.is_open(), "the panel closes once the model is on its way");
+        let mut log = Vec::new();
+        for frame in 0..4000 {
+            h.frame();
+            let now =
+                (h.app.file_load.busy(), h.app.dialog.as_ref().and_then(|d| d.command()), h.app.stand_up.is_some(), h.app.session.selection.len());
+            if log.last().map(|(_, l)| l) != Some(&now) {
+                log.push((frame, now));
+            }
+            // The person answers the offer, if it came (Leave it: the file's own orientation).
+            if h.app.stand_up.is_some() && !crate::stand_up::note_pending(&h.app) {
+                crate::stand_up::leave(&mut h.app);
+            }
+            if h.app.dialog.as_ref().and_then(|d| d.command()) == Some("solid.move") {
+                break;
+            }
+        }
+        // On failure: each change, as frame, (loading, dialog, stand-up offer, selected).
+        assert_eq!(h.app.dialog.as_ref().and_then(|d| d.command()), Some("solid.move"), "{log:?}");
+    }
 
     #[test]
     fn only_step_models_are_inserted() {

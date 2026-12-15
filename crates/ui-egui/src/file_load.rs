@@ -154,7 +154,7 @@ pub struct Request {
     /// Control-channel cancellation ticket so `control.cancel` / disconnect can stop this load.
     pub(crate) ticket: Option<Arc<solidcraft_control::Ticket>>,
     /// An insert from the McMaster-Carr panel: once in, its placement is selected and Move
-    /// starts on it ([`crate::mcmaster::place`]).
+    /// starts on it ([`crate::mcmaster::landed`]).
     pub(crate) then_move: bool,
 }
 
@@ -3056,7 +3056,7 @@ fn land_now(app: &mut SolveApp, mut running: Running) {
                         app.say_link_open_warning(&made.result);
                     }
                     if request.then_move {
-                        crate::mcmaster::place(app, &made.result);
+                        crate::mcmaster::landed(app, &made.result);
                     }
                     request.answer(Ok(made.result));
                 }
