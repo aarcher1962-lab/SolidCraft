@@ -37,10 +37,6 @@ pub struct McMaster {
     /// An inserted model waiting for Move: the insert's reply, kept until the part has finished
     /// loading and any "stand this part up?" offer is answered ([`landed`]).
     placing: Option<Value>,
-    /// When `placing` started waiting (the frame clock), for the diagnostic note while it waits.
-    placing_since: Option<f64>,
-    /// The diagnostic note about the wait was said once.
-    placing_said: bool,
 }
 
 impl McMaster {
@@ -150,8 +146,6 @@ pub fn saved(app: &mut SolveApp, path: Option<PathBuf>, ok: bool) {
 pub(crate) fn landed(app: &mut SolveApp, result: &Value) {
     log::info!("McMaster-Carr: inserted, Move waits for the part: {result}");
     app.mcmaster.placing = Some(result.clone());
-    app.mcmaster.placing_since = None;
-    app.mcmaster.placing_said = false;
 }
 
 /// The landed part has finished loading and no offer about it waits for an answer. The offer as
@@ -195,12 +189,10 @@ fn place(app: &mut SolveApp, result: &Value) {
     let picked = selection.len();
     app.session.selection = selection;
     app.start("solid.move");
-    // Diagnostic while Move after a McMaster-Carr insert is being proven on Windows.
+    // Move refuses quietly where it cannot start (a part held by a rigid group): say so in the log.
     let started = app.dialog.as_ref().and_then(|d| d.command());
-    log::info!("McMaster-Carr: Move started: {started:?}, picked {picked}");
     if started != Some("solid.move") {
-        let status = app.status.as_ref().map_or_else(String::new, |s| s.0.clone());
-        app.set_status(format!("[McMaster test] Move did not start: dialog {started:?}, picked {picked}, status \"{status}\""), true);
+        log::warn!("McMaster-Carr: Move did not start on the inserted part (picked {picked}, open {started:?})");
     }
 }
 
@@ -212,24 +204,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     // Another tool started meanwhile: the person moved on, and Move does not take its place.
     if app.mcmaster.placing.is_some() && app.dialog.is_some() {
         let open = app.dialog.as_ref().and_then(|d| d.command());
-        app.set_status(format!("[McMaster test] Move skipped: {open:?} was open"), true);
+        log::info!("McMaster-Carr: Move skipped, {open:?} was open");
         app.mcmaster.placing = None;
     }
-    // Diagnostic: still waiting after a few seconds says what it waits for.
+    // Keep frames coming while the part loads, so Move starts without waiting for the mouse.
     if app.mcmaster.placing.is_some() {
-        let now = ctx.input(|i| i.time);
-        let since = *app.mcmaster.placing_since.get_or_insert(now);
-        if now - since > 4.0 && !app.mcmaster.placing_said {
-            app.mcmaster.placing_said = true;
-            let status = format!(
-                "[McMaster test] Move waits: loading {}, meshing {}, offer later {}, offer {}",
-                app.file_load.busy(),
-                crate::open_meshing::active(app),
-                app.stand_up_later.is_some(),
-                app.stand_up.is_some()
-            );
-            app.set_status(status, true);
-        }
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
     if app.mcmaster.placing.is_some()
