@@ -184,6 +184,14 @@ fn place(app: &mut SolveApp, result: &Value) {
     if selection.is_empty() {
         return;
     }
+    // The design's first part is grounded as it lands, and a grounded part has no Move: a part
+    // from the catalog comes in free, to be put where it goes (Ground puts it back).
+    if let Some(occurrence) = result.get("occurrence").and_then(Value::as_u64)
+        && app.session.doc.occurrences.iter().any(|o| o.id == occurrence && o.grounded)
+        && let Err(why) = app.run("occurrence.ground", json!({ "occurrence": occurrence, "grounded": false }))
+    {
+        log::warn!("McMaster-Carr: could not unground the inserted part: {why}");
+    }
     let picked = selection.len();
     app.session.selection = selection;
     app.start("solid.move");
