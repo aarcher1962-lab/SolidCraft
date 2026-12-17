@@ -7211,6 +7211,7 @@ version = "0.67.0"
 dependencies = [
  "solidcraft-engine",
  "solidcraft-engine-cam",
+ "solidcraft-engine-machining",
 ]
 
 [[package]]
@@ -7222,6 +7223,18 @@ dependencies = [
  "solidcraft-feature-cam",
  "solidcraft-kernel",
  "solidcraft-sketch",
+]
+
+[[package]]
+name = "solidcraft-engine-machining"
+version = "0.67.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "solidcraft-engine",
+ "solidcraft-engine-app",
+ "solidcraft-feature-machining",
 ]
 
 [[package]]
@@ -7338,6 +7351,15 @@ dependencies = [
  "solidcraft-geom",
  "solidcraft-kernel",
  "solidcraft-math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-feature-machining"
+version = "0.67.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

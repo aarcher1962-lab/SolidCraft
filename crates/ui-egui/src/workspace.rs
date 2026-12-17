@@ -30,11 +30,14 @@ pub fn word_cased(name: &str) -> String {
 /// A ribbon tab's name as the ribbon shows it, in the current language: "SHEET METAL" reads
 /// "Sheet Metal", or "Blech" in German. A partial catalog may translate only the word-cased name.
 pub fn tab_name(tab: &str) -> String {
+    if tab == crate::camcraft::TAB {
+        return crate::camcraft::TAB_LABEL.to_string();
+    }
     let cased = word_cased(solidcraft_ui_text::tr_label(tab_label(tab)));
     solidcraft_ui_text::tr_label(&cased).to_string()
 }
 
-pub const TABS: &[&str] = &["MODEL", "SURFACE", "ASSEMBLE", "INSERT", "INSPECT", "ANNOTATE", "MANAGE", "VIEW"];
+pub const TABS: &[&str] = &["MODEL", "SURFACE", "ASSEMBLE", "INSERT", "INSPECT", "ANNOTATE", "MANAGE", "VIEW", crate::camcraft::TAB];
 
 /// The contextual tab Assemble mode opens while it runs, as a sketch opens SKETCH.
 pub const ASSEMBLE_MODE_TAB: &str = "ASSEMBLE MODE";
@@ -397,6 +400,7 @@ pub const TAB_ACCENTS: TabTable = TabTable::new(&[
     tab_style("ANNOTATE", AccentRamp::Main, None),
     tab_style("MANAGE", AccentRamp::Main, None),
     tab_style("VIEW", AccentRamp::Main, None),
+    tab_style(crate::camcraft::TAB, AccentRamp::Main, None),
     tab_style("RENDER", AccentRamp::Render, None),
     tab_style("RENDER APPEARANCE", AccentRamp::Render, None),
     tab_style("RENDER SCENE", AccentRamp::Render, None),
@@ -943,6 +947,8 @@ pub const SECTIONS: &[Section] = &[
             "generator.insert",
         ],
     },
+    // CamCraft (fork-only, crates/ui-egui/src/camcraft): one panel a bite.
+    Section { tab: crate::camcraft::TAB, panel: "SETUP", promoted: 3, ids: &["machining.setup.add", "machining.project", "machining.save"] },
     Section { tab: "INSERT", panel: "LINKS", promoted: 2, ids: &["component.update_links", "component.break_link"] },
     // Notes (#1631) sit with Measure: both mark up the model where you point, for review.
     Section {

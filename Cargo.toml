@@ -38,6 +38,7 @@ solidcraft-feature-shaft-spline = { path = "crates/feature-shaft-spline", defaul
 solidcraft-feature-weld = { path = "crates/feature-weld", default-features = false }
 solidcraft-feature-plastic = { path = "crates/feature-plastic", default-features = false }
 solidcraft-feature-cam = { path = "crates/feature-cam" }
+solidcraft-feature-machining = { path = "crates/feature-machining" }
 solidcraft-feature-forms = { path = "crates/feature-forms", default-features = false }
 solidcraft-feature-contact = { path = "crates/feature-contact", default-features = false }
 solidcraft-sketch = { path = "crates/sketch", default-features = false }
@@ -76,6 +77,7 @@ solidcraft-icon-svg = { path = "crates/icon-svg" }
 solidcraft-engine = { path = "crates/engine", default-features = false, features = ["plugins"] }
 solidcraft-engine-app = { path = "crates/engine-app", default-features = false }
 solidcraft-engine-cam = { path = "crates/engine-cam", default-features = false }
+solidcraft-engine-machining = { path = "crates/engine-machining" }
 # Without its default features, so an app built with `--no-default-features` leaves out what
 # they bring (usage statistics); each app turns them on in its own defaults.
 solidcraft-ui-egui = { path = "crates/ui-egui", default-features = false }

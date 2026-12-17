@@ -34,3 +34,4 @@ test-support = []
 [dependencies]
 solidcraft-engine = { workspace = true }
 solidcraft-engine-cam = { workspace = true }
+solidcraft-engine-machining = { workspace = true }

@@ -1,0 +1,30 @@
+//! CamCraft's machining model and maths, on plain values: no UI, no kernel, no engine.
+//!
+//! - [`project`]: the CAM project (setups now; operations and tools in later bites) and the
+//!   sidecar file it is saved in, next to the design (`<design stem>.camcraft.json`). Keeping it
+//!   out of the design file means SolidCraft's design format never changes for CamCraft.
+//!
+//! Every function here takes hostile input: a refusal is a [`MachiningError`], never a panic.
+
+pub mod project;
+
+pub use project::{FORMAT, MAX_SIDECAR_BYTES, Project, Setup, sidecar_path};
+
+/// Why CamCraft refused something. The message is for people; programs match on the variant.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum MachiningError {
+    /// The sidecar file could not be read as a CamCraft project.
+    #[error("not a CamCraft project: {0}")]
+    BadProject(String),
+    /// The sidecar was written by a newer CamCraft.
+    #[error("this CamCraft project is format {found}; this build reads format {FORMAT} and older")]
+    NewerFormat { found: u32 },
+    /// The sidecar is larger than any project CamCraft writes.
+    #[error("the CamCraft project file is {bytes} bytes, over the {MAX_SIDECAR_BYTES}-byte limit")]
+    TooLarge { bytes: usize },
+    /// A value was out of range or did not make sense.
+    #[error("{0}")]
+    Invalid(String),
+}
+
+pub type Result<T> = std::result::Result<T, MachiningError>;

@@ -1,0 +1,20 @@
+[package]
+name = "solidcraft-engine-machining"
+description = "CamCraft engine commands (machining.*): setups, tools, operations and posts (fork-only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+solidcraft-engine = { workspace = true }
+solidcraft-feature-machining = { workspace = true }
+
+[dev-dependencies]
+solidcraft-engine-app = { workspace = true, features = ["test-support"] }

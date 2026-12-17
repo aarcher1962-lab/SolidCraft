@@ -1,0 +1,187 @@
+//! The CAM project and its sidecar file.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{MachiningError, Result};
+
+/// The sidecar format this build writes. A file with a higher number is refused rather than
+/// read half-way, so an older build never drops what a newer one saved.
+pub const FORMAT: u32 = 1;
+
+/// The largest sidecar read (bytes). Projects are small; anything bigger is not ours.
+pub const MAX_SIDECAR_BYTES: usize = 8 * 1024 * 1024;
+
+/// Most setups one project holds.
+pub const MAX_SETUPS: usize = 256;
+
+/// Longest setup name, in characters.
+pub const MAX_NAME_CHARS: usize = 120;
+
+/// One CamCraft project: everything machined from one design.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    /// The sidecar format ([`FORMAT`]).
+    pub format: u32,
+    /// The setups, in the order the browser lists them.
+    pub setups: Vec<Setup>,
+    /// The next id handed out, so ids are never reused after a delete.
+    pub next_id: u32,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self { format: FORMAT, setups: Vec::new(), next_id: 1 }
+    }
+}
+
+/// A setup: one way the stock is held on the machine, with its work origin. Its operations
+/// are cut in that holding.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    pub id: u32,
+    pub name: String,
+}
+
+impl Project {
+    /// Reads a sidecar's text. Refuses files that are too large, from a newer format, or not a
+    /// project, and repairs what a hand edit could break (duplicate ids, a stale `next_id`).
+    pub fn from_json(text: &str) -> Result<Self> {
+        if text.len() > MAX_SIDECAR_BYTES {
+            return Err(MachiningError::TooLarge { bytes: text.len() });
+        }
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| MachiningError::BadProject(e.to_string()))?;
+        let found = value.get("format").and_then(serde_json::Value::as_u64).unwrap_or(u64::from(FORMAT));
+        if found > u64::from(FORMAT) {
+            return Err(MachiningError::NewerFormat { found: u32::try_from(found).unwrap_or(u32::MAX) });
+        }
+        let mut project: Project = serde_json::from_value(value).map_err(|e| MachiningError::BadProject(e.to_string()))?;
+        if project.setups.len() > MAX_SETUPS {
+            return Err(MachiningError::BadProject(format!("{} setups, over the limit of {MAX_SETUPS}", project.setups.len())));
+        }
+        project.format = FORMAT;
+        project.repair();
+        Ok(project)
+    }
+
+    /// The sidecar's text: pretty JSON, so it diffs well in git.
+    pub fn to_json(&self) -> Result<String> {
+        serde_json::to_string_pretty(self)
+            .map(|mut s| {
+                s.push('\n');
+                s
+            })
+            .map_err(|e| MachiningError::Invalid(e.to_string()))
+    }
+
+    /// Gives every setup a unique non-zero id and keeps `next_id` above them all.
+    fn repair(&mut self) {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut next = self.setups.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1).max(self.next_id).max(1);
+        for setup in &mut self.setups {
+            if setup.id == 0 || !seen.insert(setup.id) {
+                setup.id = next;
+                seen.insert(next);
+                next = next.saturating_add(1);
+            }
+            setup.name = clean_name(&setup.name);
+        }
+        self.next_id = next;
+    }
+
+    /// Adds a setup named `name`, or "Setup N" when the name is blank, and returns its id.
+    pub fn add_setup(&mut self, name: Option<&str>) -> Result<u32> {
+        if self.setups.len() >= MAX_SETUPS {
+            return Err(MachiningError::Invalid(format!("a project holds at most {MAX_SETUPS} setups")));
+        }
+        let id = self.next_id.max(1);
+        self.next_id = id.checked_add(1).ok_or_else(|| MachiningError::Invalid("no setup ids left".into()))?;
+        let name = name.map(clean_name).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Setup {}", self.setups.len() + 1));
+        self.setups.push(Setup { id, name });
+        Ok(id)
+    }
+
+    /// The setup with `id`.
+    pub fn setup(&self, id: u32) -> Option<&Setup> {
+        self.setups.iter().find(|s| s.id == id)
+    }
+}
+
+/// A name with control characters removed, trimmed and cut to [`MAX_NAME_CHARS`].
+fn clean_name(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(MAX_NAME_CHARS).collect::<String>().trim().to_string()
+}
+
+/// Where a design's CamCraft project is kept: beside it, named after it.
+/// `parts/bracket.solidcraft` → `parts/bracket.camcraft.json`.
+pub fn sidecar_path(design: &Path) -> Option<PathBuf> {
+    let stem = design.file_stem()?.to_str()?;
+    if stem.is_empty() {
+        return None;
+    }
+    Some(design.with_file_name(format!("{stem}.camcraft.json")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_keeps_setups() {
+        let mut p = Project::default();
+        let a = p.add_setup(None).expect("room");
+        let b = p.add_setup(Some("  Back side ")).expect("room");
+        assert_eq!((a, b), (1, 2));
+        let back = Project::from_json(&p.to_json().expect("writes")).expect("reads");
+        assert_eq!(back, p);
+        assert_eq!(back.setups[0].name, "Setup 1");
+        assert_eq!(back.setups[1].name, "Back side");
+    }
+
+    #[test]
+    fn empty_object_is_an_empty_project() {
+        assert_eq!(Project::from_json("{}").expect("reads"), Project::default());
+    }
+
+    #[test]
+    fn newer_format_is_refused() {
+        assert_eq!(Project::from_json(r#"{"format": 99}"#), Err(MachiningError::NewerFormat { found: 99 }));
+    }
+
+    #[test]
+    fn hostile_files_never_panic() {
+        for text in
+            ["", "null", "[]", "{\"setups\": 3}", "{\"format\": -1}", "{\"format\": 1e300}", "{\"next_id\": 4294967295, \"setups\": [{}]}", "\u{0}"]
+        {
+            let _ = Project::from_json(text);
+        }
+        let big = " ".repeat(MAX_SIDECAR_BYTES + 1);
+        assert!(matches!(Project::from_json(&big), Err(MachiningError::TooLarge { .. })));
+    }
+
+    #[test]
+    fn duplicate_and_zero_ids_are_repaired() {
+        let p = Project::from_json(r#"{"setups": [{"id": 3, "name": "a"}, {"id": 3, "name": "b"}, {"id": 0, "name": "c\u0007"}], "next_id": 1}"#)
+            .expect("reads");
+        let ids: Vec<u32> = p.setups.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![3, 4, 5]);
+        assert_eq!(p.next_id, 6);
+        assert_eq!(p.setups[2].name, "c");
+    }
+
+    #[test]
+    fn ids_run_out_without_panicking() {
+        let mut p = Project { next_id: u32::MAX, ..Project::default() };
+        assert!(p.add_setup(None).is_err());
+    }
+
+    #[test]
+    fn sidecar_sits_beside_the_design() {
+        assert_eq!(sidecar_path(Path::new("/w/parts/bracket.solidcraft")), Some(PathBuf::from("/w/parts/bracket.camcraft.json")));
+        assert_eq!(sidecar_path(Path::new("bracket")), Some(PathBuf::from("bracket.camcraft.json")));
+        assert_eq!(sidecar_path(Path::new("/")), None);
+    }
+}
