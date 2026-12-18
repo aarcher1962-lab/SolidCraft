@@ -7860,6 +7860,7 @@ dependencies = [
  "solidcraft-feature-drawing",
  "solidcraft-feature-forms",
  "solidcraft-feature-frames",
+ "solidcraft-feature-machining",
  "solidcraft-feature-weld",
  "solidcraft-gpu",
  "solidcraft-io",

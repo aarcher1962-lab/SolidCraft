@@ -24,7 +24,16 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 - **Project store**: kept in memory per session `uid`.
   - Once the design has a path, it is written after every change.
   - Before the design's first save it lives in memory; the first save takes it along.
-- **Ribbon**: "CamCraft" is a tab at the end of the design tabs. Its label is the same in every language because it's a product name.
+- **Ribbon**: "CamCraft" is a specialty tab after Weldments, hideable like Sheet Metal. Its label is the same in every language because it's a product name.
+- **English only**: CamCraft strings have no translations. `camcraft::english_only` exempts them from the two complete-catalog checks.
+- **Stock** (bite 2): either the model's box plus margins (side, top, bottom), or a fixed block centred on the model in XY with its bottom on the model's bottom.
+  - The model box is the union of the `bbox` of every body from `inspect.measure` (exact geometry).
+  - A fixed block smaller than the model is refused.
+- **Work origin** (bite 2): a stock corner or the centre, at the stock top or bottom. Default is front-left (-X, -Y) at the stock top.
+  - Axes are the design's axes, with Z up. There's no rotated setup yet, and no picked-point origin yet.
+- **Sidecar format 2** adds `stock` and `origin` per setup. Format 1 files load with the defaults.
+- **Card edits**: dragging a length only updates a draft, which is sent on release. Each send writes the sidecar.
+- **Viewport overlay**: while the card is open, the chosen setup's stock box (accent colour) and its work-zero axes (theme axis colours) are drawn. The hook is one line in `viewport.rs`.
 - **GRBL 1.1f facts to respect in the post**:
   - No tool changes (M6).
   - No canned drilling cycles (G81–G89).
@@ -33,8 +42,12 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 
 ## Bites
 1. CamCraft tab, card, sidecar project, New Setup. *(done)*
-2. Setup: stock and work origin.
+2. Setup: stock and work origin. *(done)*
 3. Tool library.
 4. 2D Contour with toolpath preview.
 5. GRBL post (first air cut).
 6. Pocket. 7. Drilling/boring. 8. Adaptive clearing. 9. Simulation.
+
+## Build notes
+- In the cloud container, a `cargo check -p solidcraft-ui-egui --tests` takes about 3 min, and `cargo test -p solidcraft-feature-machining` about 30 s.
+- `target/debug/incremental` grew to 41 GB and filled the disk. Deleting it is safe; never run `cargo clean`.

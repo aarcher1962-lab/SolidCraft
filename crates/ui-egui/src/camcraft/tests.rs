@@ -23,5 +23,14 @@ fn camcraft_tab_lists_its_commands() {
 fn setup_names_survive_odd_reports() {
     assert!(setup_names(&Value::Null).is_empty());
     assert!(setup_names(&json!({"setups": 3})).is_empty());
-    assert_eq!(setup_names(&json!({"setups": [{"name": "A"}, {"id": 2}]})), vec!["A".to_string()]);
+    let full = json!({"id": 1, "name": "A", "stock": {"mode": "from_model", "side": 2, "top": 1, "bottom": 0}, "origin": {"corner": "front_left", "height": "stock_top"}});
+    assert_eq!(setup_names(&json!({"setups": [full, {"id": 2}]})), vec!["A".to_string()]);
+}
+
+#[test]
+fn millimetres_drop_trailing_zeros() {
+    assert_eq!(mm(104.0), "104");
+    assert_eq!(mm(19.5), "19.5");
+    assert_eq!(mm(0.125), "0.13");
+    assert_eq!(mm(-2.0), "-2");
 }

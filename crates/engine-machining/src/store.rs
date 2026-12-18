@@ -46,8 +46,8 @@ pub fn with<R>(s: &Session, cmd: &str, f: impl FnOnce(&mut Entry) -> Result<R>) 
 }
 
 /// Changes the project with `f`, then writes the sidecar when the design has a home.
-/// Returns `f`'s result and the project's report.
-pub fn edit<R>(s: &Session, cmd: &str, f: impl FnOnce(&mut Project) -> Result<R>) -> Result<(R, crate::ProjectReport)> {
+/// Returns `f`'s result and the entry as it now stands.
+pub fn edit<R>(s: &Session, cmd: &str, f: impl FnOnce(&mut Project) -> Result<R>) -> Result<(R, Entry)> {
     with(s, cmd, |entry| {
         let mut changed = entry.project.clone();
         let out = f(&mut changed)?;
@@ -56,7 +56,7 @@ pub fn edit<R>(s: &Session, cmd: &str, f: impl FnOnce(&mut Project) -> Result<R>
         if entry.sidecar.is_some() {
             write(entry, cmd)?;
         }
-        Ok((out, crate::report(entry)))
+        Ok((out, entry.clone()))
     })
 }
 

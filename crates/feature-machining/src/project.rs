@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::setup::{Stock, WorkOrigin};
 use crate::{MachiningError, Result};
 
 /// The sidecar format this build writes. A file with a higher number is refused rather than
 /// read half-way, so an older build never drops what a newer one saved.
-pub const FORMAT: u32 = 1;
+/// 1: setups with names. 2: setups gain stock and a work origin.
+pub const FORMAT: u32 = 2;
 
 /// The largest sidecar read (bytes). Projects are small; anything bigger is not ours.
 pub const MAX_SIDECAR_BYTES: usize = 8 * 1024 * 1024;
@@ -44,6 +46,10 @@ impl Default for Project {
 pub struct Setup {
     pub id: u32,
     pub name: String,
+    /// The material it is cut from.
+    pub stock: Stock,
+    /// Where the machine is zeroed.
+    pub origin: WorkOrigin,
 }
 
 impl Project {
@@ -61,6 +67,9 @@ impl Project {
         let mut project: Project = serde_json::from_value(value).map_err(|e| MachiningError::BadProject(e.to_string()))?;
         if project.setups.len() > MAX_SETUPS {
             return Err(MachiningError::BadProject(format!("{} setups, over the limit of {MAX_SETUPS}", project.setups.len())));
+        }
+        for setup in &project.setups {
+            setup.stock.validate().map_err(|e| MachiningError::BadProject(format!("setup \"{}\": {e}", setup.name)))?;
         }
         project.format = FORMAT;
         project.repair();
@@ -100,8 +109,41 @@ impl Project {
         let id = self.next_id.max(1);
         self.next_id = id.checked_add(1).ok_or_else(|| MachiningError::Invalid("no setup ids left".into()))?;
         let name = name.map(clean_name).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Setup {}", self.setups.len() + 1));
-        self.setups.push(Setup { id, name });
+        self.setups.push(Setup { id, name, ..Setup::default() });
         Ok(id)
+    }
+
+    /// Renames a setup, or changes its stock or work origin. Nothing changes unless all of it
+    /// is valid.
+    pub fn edit_setup(&mut self, id: u32, name: Option<&str>, stock: Option<Stock>, origin: Option<WorkOrigin>) -> Result<()> {
+        if let Some(stock) = &stock {
+            stock.validate()?;
+        }
+        let name = match name.map(clean_name) {
+            Some(n) if n.is_empty() => return Err(MachiningError::Invalid("a setup needs a name".into())),
+            other => other,
+        };
+        let setup = self.setups.iter_mut().find(|s| s.id == id).ok_or_else(|| MachiningError::Invalid(format!("no setup {id}")))?;
+        if let Some(name) = name {
+            setup.name = name;
+        }
+        if let Some(stock) = stock {
+            setup.stock = stock;
+        }
+        if let Some(origin) = origin {
+            setup.origin = origin;
+        }
+        Ok(())
+    }
+
+    /// Removes a setup.
+    pub fn remove_setup(&mut self, id: u32) -> Result<()> {
+        let before = self.setups.len();
+        self.setups.retain(|s| s.id != id);
+        if self.setups.len() == before {
+            return Err(MachiningError::Invalid(format!("no setup {id}")));
+        }
+        Ok(())
     }
 
     /// The setup with `id`.
@@ -176,6 +218,41 @@ mod tests {
     fn ids_run_out_without_panicking() {
         let mut p = Project { next_id: u32::MAX, ..Project::default() };
         assert!(p.add_setup(None).is_err());
+    }
+
+    #[test]
+    fn format_1_files_get_the_default_stock_and_origin() {
+        let p = Project::from_json(r#"{"format": 1, "setups": [{"id": 1, "name": "Top"}], "next_id": 2}"#).expect("reads");
+        assert_eq!(p.setups[0].stock, Stock::default());
+        assert_eq!(p.setups[0].origin, WorkOrigin::default());
+        assert_eq!(p.format, FORMAT);
+    }
+
+    #[test]
+    fn a_hand_edited_bad_stock_is_refused_on_load() {
+        let text = r#"{"setups": [{"id": 1, "name": "Top", "stock": {"mode": "fixed", "x": -4, "y": 1, "z": 1}}]}"#;
+        assert!(matches!(Project::from_json(text), Err(MachiningError::BadProject(_))));
+    }
+
+    #[test]
+    fn edit_and_remove_setups() {
+        use crate::setup::{OriginCorner, OriginHeight};
+        let mut p = Project::default();
+        let id = p.add_setup(None).expect("room");
+        let origin = WorkOrigin { corner: OriginCorner::Centre, height: OriginHeight::StockBottom };
+        p.edit_setup(id, Some("Back"), Some(Stock::Fixed { x: 10.0, y: 10.0, z: 5.0 }), Some(origin)).expect("edits");
+        let s = p.setup(id).expect("there");
+        assert_eq!((s.name.as_str(), s.stock, s.origin), ("Back", Stock::Fixed { x: 10.0, y: 10.0, z: 5.0 }, origin));
+        // A bad stock changes nothing, not even the name given with it.
+        assert!(p.edit_setup(id, Some("Other"), Some(Stock::Fixed { x: f64::NAN, y: 1.0, z: 1.0 }), None).is_err());
+        assert_eq!(p.setup(id).map(|s| s.name.as_str()), Some("Back"));
+        assert!(p.edit_setup(id, Some("   "), None, None).is_err());
+        assert!(p.edit_setup(99, None, None, None).is_err());
+        let back = Project::from_json(&p.to_json().expect("writes")).expect("reads");
+        assert_eq!(back, p);
+        p.remove_setup(id).expect("removes");
+        assert!(p.setups.is_empty());
+        assert!(p.remove_setup(id).is_err());
     }
 
     #[test]

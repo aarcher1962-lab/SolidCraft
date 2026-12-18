@@ -3,12 +3,15 @@
 //! - [`project`]: the CAM project (setups now; operations and tools in later bites) and the
 //!   sidecar file it is saved in, next to the design (`<design stem>.camcraft.json`). Keeping it
 //!   out of the design file means SolidCraft's design format never changes for CamCraft.
+//! - [`setup`]: a setup's stock and work origin, placed around the model.
 //!
 //! Every function here takes hostile input: a refusal is a [`MachiningError`], never a panic.
 
 pub mod project;
+pub mod setup;
 
 pub use project::{FORMAT, MAX_SIDECAR_BYTES, Project, Setup, sidecar_path};
+pub use setup::{Bounds, OriginCorner, OriginHeight, Stock, WorkOrigin, to_work};
 
 /// Why CamCraft refused something. The message is for people; programs match on the variant.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

@@ -154,6 +154,8 @@ pub const DOCUMENTED: &[&str] = &[
     "machining.project",
     "machining.save",
     "machining.setup.add",
+    "machining.setup.edit",
+    "machining.setup.remove",
     "material.assign",
     "material.properties.validate",
     "mesh.convert",

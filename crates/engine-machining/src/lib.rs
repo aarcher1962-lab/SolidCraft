@@ -12,13 +12,15 @@ use solidcraft_engine::cmd::CommandSpec;
 use solidcraft_engine::params::bad;
 use solidcraft_engine::schema::{TypedContract, output_schema_for};
 use solidcraft_engine::{Result, Session};
-use solidcraft_feature_machining::Project;
+use solidcraft_feature_machining::{Bounds, Project, Stock, WorkOrigin};
 
 pub mod store;
 
 const PROJECT_CONTRACT: TypedContract<ProjectParams> = TypedContract::new();
 const SAVE_CONTRACT: TypedContract<SaveParams> = TypedContract::new();
 const SETUP_ADD_CONTRACT: TypedContract<SetupAddParams> = TypedContract::new();
+const SETUP_EDIT_CONTRACT: TypedContract<SetupEditParams> = TypedContract::new();
+const SETUP_REMOVE_CONTRACT: TypedContract<SetupRemoveParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.project", "CamCraft Project", solidcraft_engine::checked!("machining.project", project))
@@ -43,8 +45,29 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .doc_only()
         .contract(&SETUP_ADD_CONTRACT)
-        .output(output_schema_for::<SetupAdded>)
+        .output(output_schema_for::<SetupChanged>)
         .params("name? (default Setup N) → setup (its id), project"),
+    CommandSpec::new("machining.setup.edit", "Edit Setup", solidcraft_engine::checked!("machining.setup.edit", setup_edit))
+        .icon("edit")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&SETUP_EDIT_CONTRACT)
+        .output(output_schema_for::<SetupChanged>)
+        .params(
+            "setup (id), name?, stock? ({mode: \"from_model\", side, top, bottom} margins in mm around the bodies' box, \
+             or {mode: \"fixed\", x, y, z} in mm, centred on the bodies with its bottom on theirs), \
+             origin? ({corner?: front_left|front_right|back_left|back_right|centre, height?: stock_top|stock_bottom}; front is -Y, left is -X) \
+             → setup, project (each setup's stock_box and origin_point in design coordinates, or problem)",
+        ),
+    CommandSpec::new("machining.setup.remove", "Remove Setup", solidcraft_engine::checked!("machining.setup.remove", setup_remove))
+        .icon("delete")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&SETUP_REMOVE_CONTRACT)
+        .output(output_schema_for::<SetupRemoved>)
+        .params("setup (id) → removed, project"),
 ];
 
 /// `machining.project` takes nothing.
@@ -66,17 +89,71 @@ pub struct SetupAddParams {
     pub name: Option<String>,
 }
 
+/// A box as commands report it (mm).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct BoxReport {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    pub size: [f64; 3],
+}
+
+impl From<Bounds> for BoxReport {
+    fn from(b: Bounds) -> Self {
+        BoxReport { min: b.min, max: b.max, size: b.size() }
+    }
+}
+
+/// `machining.setup.edit`'s parameters.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetupEditParams {
+    pub setup: u32,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `{mode: "from_model", side, top, bottom}` or `{mode: "fixed", x, y, z}` (mm).
+    #[serde(default)]
+    pub stock: Option<Value>,
+    /// `{corner?, height?}`.
+    #[serde(default)]
+    pub origin: Option<Value>,
+}
+
+/// `machining.setup.remove`'s parameters.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetupRemoveParams {
+    pub setup: u32,
+}
+
 /// A setup as commands report it.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SetupReport {
     pub id: u32,
     pub name: String,
+    /// How the stock is sized: `{mode: "from_model", side, top, bottom}` or `{mode: "fixed", x, y, z}` (mm).
+    #[schemars(with = "Value")]
+    pub stock: Stock,
+    /// Where the machine is zeroed: `{corner, height}`.
+    #[schemars(with = "Value")]
+    pub origin: WorkOrigin,
+    /// The stock's box in design coordinates; missing when it can't be placed (see `problem`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stock_box: Option<BoxReport>,
+    /// The work zero in design coordinates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_point: Option<[f64; 3]>,
+    /// Why the stock can't be placed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// The project as commands report it.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ProjectReport {
     pub setups: Vec<SetupReport>,
+    /// The box of the design's bodies; missing when it has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_box: Option<BoxReport>,
     /// The sidecar file the project is kept in; missing until the design is saved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidecar: Option<String>,
@@ -84,51 +161,142 @@ pub struct ProjectReport {
     pub saved: bool,
 }
 
-/// What `machining.setup.add` returns.
+/// What `machining.setup.add` and `machining.setup.edit` return.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct SetupAdded {
+pub struct SetupChanged {
     pub setup: u32,
     pub project: ProjectReport,
 }
 
-/// The report of a project kept in `entry`.
-pub fn report(entry: &store::Entry) -> ProjectReport {
+/// What `machining.setup.remove` returns.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SetupRemoved {
+    pub removed: u32,
+    pub project: ProjectReport,
+}
+
+/// The report of a project kept in `entry`, with its stock placed around `model`.
+pub fn report(entry: &store::Entry, model: Option<Bounds>) -> ProjectReport {
+    let setups = entry
+        .project
+        .setups
+        .iter()
+        .map(|s| {
+            let placed = s.stock.place(model);
+            let (stock_box, origin_point, problem) = match placed {
+                Ok(b) => (Some(BoxReport::from(b)), Some(s.origin.point(&b)), None),
+                Err(e) => (None, None, Some(e.to_string())),
+            };
+            SetupReport { id: s.id, name: s.name.clone(), stock: s.stock, origin: s.origin, stock_box, origin_point, problem }
+        })
+        .collect();
     ProjectReport {
-        setups: entry.project.setups.iter().map(|s| SetupReport { id: s.id, name: s.name.clone() }).collect(),
+        setups,
+        model_box: model.map(BoxReport::from),
         sidecar: entry.sidecar.as_ref().map(|p| p.display().to_string()),
         saved: !entry.dirty,
     }
+}
+
+/// The box of every body in the design, from the exact measurements `inspect.measure` gives;
+/// `None` when there are no bodies or they can't be measured.
+pub fn model_bounds(s: &mut Session) -> Option<Bounds> {
+    let measured = s.execute("inspect.measure", &serde_json::json!({})).ok()?;
+    let mut found = None;
+    collect_boxes(&measured, &mut found, 0);
+    found
+}
+
+/// Every `bbox: {min, max}` in a measurement, joined. Depth-limited: the reply is ours, but a
+/// recursion that could run away has no place here.
+fn collect_boxes(v: &Value, found: &mut Option<Bounds>, depth: usize) {
+    if depth > 16 {
+        return;
+    }
+    match v {
+        Value::Object(map) => {
+            if let Some(b) = map.get("bbox").and_then(read_box) {
+                *found = Some(found.map_or(b, |f| f.union(b)));
+            }
+            for (k, child) in map {
+                if k != "bbox" {
+                    collect_boxes(child, found, depth + 1);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|c| collect_boxes(c, found, depth + 1)),
+        _ => {}
+    }
+}
+
+fn read_box(v: &Value) -> Option<Bounds> {
+    let corner = |k: &str| -> Option<[f64; 3]> {
+        let a = v.get(k)?.as_array()?;
+        Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
+    };
+    Bounds::new(corner("min")?, corner("max")?)
 }
 
 fn reply<T: Serialize>(cmd: &str, value: T) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| bad(cmd, e.to_string()))
 }
 
+/// A required setup id.
+fn setup_id(cmd: &str, p: &Value) -> Result<u32> {
+    p.get("setup").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad(cmd, "`setup` must be a setup id"))
+}
+
+/// An optional typed field, read with serde; a wrong shape is refused with serde's reason.
+fn field<T: serde::de::DeserializeOwned>(cmd: &str, p: &Value, key: &str) -> Result<Option<T>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| bad(cmd, format!("`{key}`: {e}"))),
+    }
+}
+
 fn project(s: &mut Session, _p: &Value) -> Result<Value> {
-    let r = store::with(s, "machining.project", |entry| Ok(report(entry)))?;
+    let model = model_bounds(s);
+    let r = store::with(s, "machining.project", |entry| Ok(report(entry, model)))?;
     reply("machining.project", r)
 }
 
 fn save(s: &mut Session, _p: &Value) -> Result<Value> {
     const CMD: &str = "machining.save";
+    let model = model_bounds(s);
     let r = store::with(s, CMD, |entry| {
         if entry.sidecar.is_none() {
             return Err(bad(CMD, "save the design first: the CamCraft project is kept beside it"));
         }
         store::write(entry, CMD)?;
-        Ok(report(entry))
+        Ok(report(entry, model))
     })?;
     reply(CMD, r)
 }
 
 fn setup_add(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "machining.setup.add";
-    let name = match p.get("name") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(n)) => Some(n.clone()),
-        Some(_) => return Err(bad(CMD, "`name` must be text")),
-    };
-    let r = store::edit(s, CMD, |project: &mut Project| project.add_setup(name.as_deref()).map_err(|e| bad(CMD, e.to_string())))?;
-    let (setup, project) = r;
-    reply(CMD, SetupAdded { setup, project })
+    let name: Option<String> = field(CMD, p, "name")?;
+    let model = model_bounds(s);
+    let (setup, entry) = store::edit(s, CMD, |project: &mut Project| project.add_setup(name.as_deref()).map_err(|e| bad(CMD, e.to_string())))?;
+    reply(CMD, SetupChanged { setup, project: report(&entry, model) })
+}
+
+fn setup_edit(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "machining.setup.edit";
+    let setup = setup_id(CMD, p)?;
+    let name: Option<String> = field(CMD, p, "name")?;
+    let stock: Option<Stock> = field(CMD, p, "stock")?;
+    let origin: Option<WorkOrigin> = field(CMD, p, "origin")?;
+    let model = model_bounds(s);
+    let ((), entry) =
+        store::edit(s, CMD, |project: &mut Project| project.edit_setup(setup, name.as_deref(), stock, origin).map_err(|e| bad(CMD, e.to_string())))?;
+    reply(CMD, SetupChanged { setup, project: report(&entry, model) })
+}
+
+fn setup_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "machining.setup.remove";
+    let setup = setup_id(CMD, p)?;
+    let model = model_bounds(s);
+    let ((), entry) = store::edit(s, CMD, |project: &mut Project| project.remove_setup(setup).map_err(|e| bad(CMD, e.to_string())))?;
+    reply(CMD, SetupRemoved { removed: setup, project: report(&entry, model) })
 }

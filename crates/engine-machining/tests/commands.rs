@@ -82,3 +82,76 @@ fn session() -> Session {
     solidcraft_engine_app::install();
     Session::default()
 }
+
+#[test]
+fn stock_follows_the_model_and_the_origin_sits_on_it() {
+    let mut s = session();
+    s.execute("solid.box", &json!({"length": 100, "width": 60, "height": 18})).expect("box");
+    let added = s.execute("machining.setup.add", &json!({})).expect("adds");
+    let setup = &added["project"]["setups"][0];
+    let model = added["project"]["model_box"]["size"].clone();
+    let stock = setup["stock_box"]["size"].clone();
+    // Default stock: 2 mm on each side, 1 mm on top, flat on the bottom.
+    let (m, st): (Vec<f64>, Vec<f64>) = (serde_json::from_value(model).expect("model size"), serde_json::from_value(stock).expect("stock size"));
+    let mut sorted_m = m.clone();
+    sorted_m.sort_by(f64::total_cmp);
+    assert_eq!(sorted_m.iter().map(|v| v.round() as i64).collect::<Vec<_>>(), vec![18, 60, 100], "{m:?}");
+    for i in 0..2 {
+        assert!((st[i] - m[i] - 4.0).abs() < 1e-6, "{st:?} {m:?}");
+    }
+    assert!((st[2] - m[2] - 1.0).abs() < 1e-6, "{st:?} {m:?}");
+    // Work zero: front-left corner of the stock top.
+    let b = &setup["stock_box"];
+    assert_eq!(setup["origin_point"], json!([b["min"][0], b["min"][1], b["max"][2]]));
+
+    let id = added["setup"].as_u64().expect("id");
+    let edited = s
+        .execute(
+            "machining.setup.edit",
+            &json!({"setup": id, "stock": {"mode": "fixed", "x": 200, "y": 200, "z": 30}, "origin": {"corner": "centre", "height": "stock_bottom"}}),
+        )
+        .expect("edits");
+    let setup = &edited["project"]["setups"][0];
+    assert_eq!(setup["stock_box"]["size"], json!([200.0, 200.0, 30.0]));
+    assert_eq!(setup["origin_point"][2], setup["stock_box"]["min"][2]);
+
+    // Too small for the model: refused, nothing changed.
+    assert!(s.execute("machining.setup.edit", &json!({"setup": id, "stock": {"mode": "fixed", "x": 5, "y": 5, "z": 5}})).is_err());
+    let p = s.execute("machining.project", &json!({})).expect("reads");
+    assert_eq!(p["setups"][0]["stock_box"]["size"], json!([200.0, 200.0, 30.0]));
+
+    s.execute("machining.setup.remove", &json!({"setup": id})).expect("removes");
+    assert!(s.execute("machining.setup.remove", &json!({"setup": id})).is_err());
+    store::forget(s.uid);
+}
+
+#[test]
+fn an_empty_design_reports_why_the_stock_is_missing() {
+    let mut s = session();
+    let added = s.execute("machining.setup.add", &json!({})).expect("adds");
+    let setup = &added["project"]["setups"][0];
+    assert!(setup.get("stock_box").is_none());
+    assert!(setup["problem"].as_str().is_some_and(|p| p.contains("no bodies")), "{setup}");
+    store::forget(s.uid);
+}
+
+#[test]
+fn hostile_setup_edits_never_panic() {
+    let mut s = session();
+    s.execute("machining.setup.add", &json!({})).expect("adds");
+    for p in [
+        json!({}),
+        json!({"setup": -1}),
+        json!({"setup": 1e300}),
+        json!({"setup": 1, "stock": {"mode": "fixed", "x": 1e308, "y": 1, "z": 1}}),
+        json!({"setup": 1, "stock": {"mode": "from_model", "side": -3, "top": 0, "bottom": 0}}),
+        json!({"setup": 1, "stock": "big"}),
+        json!({"setup": 1, "origin": {"corner": "middle"}}),
+        json!({"setup": 1, "name": ""}),
+        json!({"setup": 4294967296u64}),
+    ] {
+        assert!(s.execute("machining.setup.edit", &p).is_err(), "{p}");
+        let _ = s.execute("machining.setup.remove", &p);
+    }
+    store::forget(s.uid);
+}
