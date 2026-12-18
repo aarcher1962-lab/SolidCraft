@@ -117,7 +117,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&TOOLS_REMOVE_CONTRACT)
         .output(output_schema_for::<Value>)
         .params("tool (id) → removed, library"),
-    CommandSpec::new("machining.operation.add", "New Contour", solidcraft_engine::checked!("machining.operation.add", ops::add))
+    CommandSpec::new("machining.operation.add", "New Operation", solidcraft_engine::checked!("machining.operation.add", ops::add))
         .icon("new")
         .read_only()
         .noundo()
@@ -125,9 +125,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&OPERATION_ADD_CONTRACT)
         .output(output_schema_for::<ops::OperationChanged>)
         .params(
-            "setup (id), tool (library tool id; a copy is kept), face? ({body, index}; default: the face picked in the design; flat and square to Z), \
-             name?, side? (outside|inside|on), direction? (climb|conventional), bottom_offset? (mm below (-) or above the face), \
-             stock_to_leave? (mm), clearance? (mm above the stock), tabs? ({count?, width?, height?}: holding tabs left on the deepest passes; count 0 for none) \
+            "setup (id), tool (library tool id; a copy is kept), kind? (contour (default) | pocket: clears inside a floor face's outline, leaving islands), \
+             face? ({body, index}; default: the face picked in the design; flat and square to Z; a pocket's floor), \
+             name?, side? (contours only: outside|inside|on), direction? (climb|conventional), bottom_offset? (mm below (-) or above the face), \
+             stock_to_leave? (mm), clearance? (mm above the stock), tabs? (contours only: {count?, width?, height?}: holding tabs left on the deepest passes; count 0 for none) \
              → operation (its id), project. A 2D contour round the face's outer outline",
         ),
     CommandSpec::new("machining.operation.edit", "Edit Operation", solidcraft_engine::checked!("machining.operation.edit", ops::edit))

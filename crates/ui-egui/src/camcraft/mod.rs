@@ -8,7 +8,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use solidcraft_feature_machining::{Bounds, Contour, Direction, Kind, Operation, OriginCorner, OriginHeight, Side, Stock, WorkOrigin};
+use solidcraft_feature_machining::{Bounds, Direction, Kind, Operation, OriginCorner, OriginHeight, Side, Stock, Tabs, WorkOrigin};
 
 use crate::{SolveApp, ui_kit};
 
@@ -61,7 +61,7 @@ pub struct CamCraft {
     /// The operation the card edits.
     operation: Option<u32>,
     /// An operation's numbers being dragged, not yet sent.
-    op_draft: Option<(u32, Contour)>,
+    op_draft: Option<(u32, Numbers)>,
     /// The chosen operation's toolpath, for the summary line and the drawing.
     path: Option<PathView>,
     /// What the last post wrote, worded for the card.
@@ -274,9 +274,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         Ok((passes, cut, minutes)) => Ok(tr!(app, "ui.camcraft.path_summary", passes = &passes.to_string(), length = &mm(*cut), minutes = &format!("{minutes:.1}")).to_string()),
         Err(e) => Err(e.clone()),
     });
-    let op_draft = app.camcraft.op_draft.clone();
+    let op_draft = app.camcraft.op_draft;
     let posted = app.camcraft.posted.clone();
-    let mut new_op_draft = op_draft.clone();
+    let mut new_op_draft = op_draft;
     let error = app.camcraft.error.clone();
     let draft = app.camcraft.draft;
     let mut actions: Vec<Action> = Vec::new();
@@ -371,6 +371,7 @@ struct Texts {
     heights: [String; 2],
     operation: String,
     new_contour: String,
+    new_pocket: String,
     remove_operation: String,
     tool: String,
     no_tools: String,
@@ -420,7 +421,8 @@ impl Texts {
             height: tr!(app, "ui.camcraft.origin_height").to_string(),
             heights: [tr!(app, "ui.camcraft.stock_top").to_string(), tr!(app, "ui.camcraft.stock_bottom").to_string()],
             operation: tr!(app, "ui.camcraft.operation").to_string(),
-            new_contour: tr!(app, "cmd.machining.operation.add").to_string(),
+            new_contour: tr!(app, "ui.camcraft.new_contour").to_string(),
+            new_pocket: tr!(app, "ui.camcraft.new_pocket").to_string(),
             remove_operation: tr!(app, "cmd.machining.operation.remove").to_string(),
             tool: tr!(app, "ui.camcraft.tool").to_string(),
             no_tools: tr!(app, "ui.camcraft.library_empty").to_string(),
@@ -568,6 +570,29 @@ fn read_path(key: (u32, u64, u64), reply: &Value) -> PathView {
     PathView { key, strokes, summary: Ok((passes, number("cut_length"), number("minutes"))) }
 }
 
+/// An operation's lengths as the card edits them; `tabs` is `None` for kinds without tabs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Numbers {
+    bottom_offset: f64,
+    stock_to_leave: f64,
+    clearance: f64,
+    tabs: Option<Tabs>,
+}
+
+/// An operation's side (contours only), direction and lengths.
+fn settings(kind: &Kind) -> (Option<Side>, Direction, Numbers) {
+    match kind {
+        Kind::Contour(c) => (
+            Some(c.side),
+            c.direction,
+            Numbers { bottom_offset: c.bottom_offset, stock_to_leave: c.stock_to_leave, clearance: c.clearance, tabs: Some(c.tabs) },
+        ),
+        Kind::Pocket(p) => {
+            (None, p.direction, Numbers { bottom_offset: p.bottom_offset, stock_to_leave: p.stock_to_leave, clearance: p.clearance, tabs: None })
+        }
+    }
+}
+
 /// What the operations section shows.
 struct OpsView<'a> {
     setup: &'a SetupView,
@@ -576,13 +601,13 @@ struct OpsView<'a> {
     library: &'a [(u32, String)],
     /// The toolpath's summary line, or why there is none.
     summary: Option<&'a Result<String, String>>,
-    draft: Option<&'a (u32, Contour)>,
+    draft: Option<&'a (u32, Numbers)>,
     /// What the last post wrote.
     posted: Option<&'a str>,
 }
 
-/// The setup's operations: the list, New Contour, and the chosen operation's settings.
-fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: &mut Option<(u32, Contour)>, actions: &mut Vec<Action>) {
+/// The setup's operations: the list, New Contour and New Pocket, and the chosen operation's settings.
+fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: &mut Option<(u32, Numbers)>, actions: &mut Vec<Action>) {
     let setup = view.setup;
     ui_kit::text(ui, &text.operations, ui_kit::Text::Heading("camcraft_operations"));
     if let Some(op) = view.op {
@@ -598,13 +623,15 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
         ui_kit::text(ui, &text.pick_face, ui_kit::Text::Note("camcraft_pick_face"));
     }
     ui.horizontal(|ui| {
-        if ui_kit::button(ui, text.new_contour.as_str(), ui_kit::Button::Small).clicked() {
-            // The new contour cuts with the chosen operation's tool, else the library's first.
-            let tool = view.op.map(|o| o.tool.id).filter(|id| view.library.iter().any(|(t, _)| t == id)).or_else(|| view.library.first().map(|(t, _)| *t));
-            actions.push(match tool {
-                Some(tool) => Action::Run("machining.operation.add", json!({"setup": setup.id, "tool": tool})),
-                None => Action::Refuse(text.no_tools.clone()),
-            });
+        // A new operation cuts with the chosen operation's tool, else the library's first.
+        let tool = view.op.map(|o| o.tool.id).filter(|id| view.library.iter().any(|(t, _)| t == id)).or_else(|| view.library.first().map(|(t, _)| *t));
+        for (label, kind) in [(&text.new_contour, "contour"), (&text.new_pocket, "pocket")] {
+            if ui_kit::button(ui, label.as_str(), ui_kit::Button::Small).clicked() {
+                actions.push(match tool {
+                    Some(tool) => Action::Run("machining.operation.add", json!({"setup": setup.id, "tool": tool, "kind": kind})),
+                    None => Action::Refuse(text.no_tools.clone()),
+                });
+            }
         }
         if let Some(op) = view.op
             && ui_kit::button(ui, text.remove_operation.as_str(), ui_kit::Button::Small).clicked()
@@ -615,7 +642,7 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     let Some(op) = view.op else {
         return;
     };
-    let Kind::Contour(saved) = &op.kind;
+    let (saved_side, saved_direction, saved) = settings(&op.kind);
     let edit = |changes: Value| {
         let mut params = json!({"operation": op.id});
         if let (Value::Object(p), Value::Object(c)) = (&mut params, changes) {
@@ -637,18 +664,20 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     {
         actions.push(edit(json!({"tool": id})));
     }
-    let sides: Vec<&str> = text.sides.iter().map(String::as_str).collect();
-    let mut side = SIDES.iter().position(|s| *s == saved.side).unwrap_or(0);
-    if ui_kit::choice_row(ui, &text.cut_side, "camcraft_op_side", &mut side, &sides).changed() {
-        actions.push(edit(json!({"side": SIDES.get(side).copied().unwrap_or_default()})));
+    if let Some(saved_side) = saved_side {
+        let sides: Vec<&str> = text.sides.iter().map(String::as_str).collect();
+        let mut side = SIDES.iter().position(|s| *s == saved_side).unwrap_or(0);
+        if ui_kit::choice_row(ui, &text.cut_side, "camcraft_op_side", &mut side, &sides).changed() {
+            actions.push(edit(json!({"side": SIDES.get(side).copied().unwrap_or_default()})));
+        }
     }
     let directions: Vec<&str> = text.directions.iter().map(String::as_str).collect();
-    let mut direction = DIRECTIONS.iter().position(|d| *d == saved.direction).unwrap_or(0);
+    let mut direction = DIRECTIONS.iter().position(|d| *d == saved_direction).unwrap_or(0);
     if ui_kit::choice_row(ui, &text.direction, "camcraft_op_direction", &mut direction, &directions).changed() {
         actions.push(edit(json!({"direction": DIRECTIONS.get(direction).copied().unwrap_or_default()})));
     }
 
-    let mut c = view.draft.filter(|(id, _)| *id == op.id).map_or_else(|| saved.clone(), |(_, c)| c.clone());
+    let mut c = view.draft.filter(|(id, _)| *id == op.id).map_or(saved, |(_, c)| *c);
     let (mut changed, mut send) = (false, false);
     let mut track = |(ch, s): (bool, bool)| {
         changed |= ch;
@@ -657,16 +686,22 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     track(length_row(ui, &text.bottom_offset, &mut c.bottom_offset, -1000.0..=1000.0));
     track(length_row(ui, &text.stock_to_leave, &mut c.stock_to_leave, 0.0..=100.0));
     track(length_row(ui, &text.clearance, &mut c.clearance, 0.5..=500.0));
-    track(ui_kit::row(ui, &text.tabs, |ui| {
-        let r = ui_kit::number_field(ui, &mut c.tabs.count, 0..=solidcraft_feature_machining::operation::MAX_TABS, 0.05, "");
-        (r.changed(), r.drag_stopped() || (r.changed() && !r.dragged()))
-    }));
-    if c.tabs.count > 0 {
-        track(length_row(ui, &text.tab_width, &mut c.tabs.width, 0.5..=100.0));
-        track(length_row(ui, &text.tab_height, &mut c.tabs.height, 0.1..=100.0));
+    if let Some(tabs) = &mut c.tabs {
+        track(ui_kit::row(ui, &text.tabs, |ui| {
+            let r = ui_kit::number_field(ui, &mut tabs.count, 0..=solidcraft_feature_machining::operation::MAX_TABS, 0.05, "");
+            (r.changed(), r.drag_stopped() || (r.changed() && !r.dragged()))
+        }));
+        if tabs.count > 0 {
+            track(length_row(ui, &text.tab_width, &mut tabs.width, 0.5..=100.0));
+            track(length_row(ui, &text.tab_height, &mut tabs.height, 0.1..=100.0));
+        }
     }
     if send {
-        actions.push(edit(json!({"bottom_offset": c.bottom_offset, "stock_to_leave": c.stock_to_leave, "clearance": c.clearance, "tabs": c.tabs})));
+        let mut changes = json!({"bottom_offset": c.bottom_offset, "stock_to_leave": c.stock_to_leave, "clearance": c.clearance});
+        if let (Some(tabs), Value::Object(map)) = (c.tabs, &mut changes) {
+            map.insert("tabs".into(), json!(tabs));
+        }
+        actions.push(edit(changes));
     } else if changed {
         *new_draft = Some((op.id, c));
     }

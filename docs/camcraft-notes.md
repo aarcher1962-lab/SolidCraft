@@ -58,6 +58,15 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - Time estimate uses 3000 mm/min for rapids.
   - The card draws the chosen operation's toolpath while it's open: cuts in the sketch colour, rapids thin and dim. The path is worked out again when the operation, the project or the design changes.
   - The library tool is copied into the operation; changing the operation's tool copies the new one in.
+- **Pocket** (bite 6): select the pocket's flat floor and click **New Pocket** (`machining.operation.add` with `kind: "pocket"`). Clears everything inside the floor's outer outline down to the floor plus the bottom offset.
+  - Islands: inner loops of the floor whose wall rises (a boss standing on it) are kept, with stock to leave round them. Inner loops whose wall goes down (a hole in the floor) are ignored: the floor is cleared over them. A loop whose wall can't be read counts as an island.
+  - Rings (`cavalier_contours` shape offsets, which handle islands): the first a radius plus stock to leave inside the wall and outside each island, then one stepover (the tool's) further each time. Clearing stops when no ring fits 0.9 of a radius further in, so nothing in the middle is missed.
+  - Each depth pass runs the rings from the middle out, so it finishes on the wall. Rings join with a short cut when the next starts within 1.5 stepovers; otherwise the cutter lifts 1 mm above the stock, moves, rapids down to 0.5 mm over the last pass's depth (already cleared), and plunges.
+  - Climb by default: anticlockwise round walls, clockwise round islands. Conventional turns them all.
+  - Square inside corners keep a fillet the cutter's radius, as with any round cutter.
+  - No ramp or helix entry yet: each pass plunges straight down at the plunge feed. Fine for flat end mills in wood at shallow stepdowns.
+  - A pocket has no cut side or holding tabs; setting either is refused.
+- **Sidecar format 4** allows pocket operations. Format 3 files load unchanged; an older build refuses a format 4 file rather than half-reading it.
 - **Holding tabs** (after bite 5): each contour has a tab count (0, the default, for none; older projects load with none), width (6 mm) and height (1.5 mm).
   - Tabs are spread evenly by length along the cutter's path, the first half a gap from the start, so the plunge never lands on one.
   - Only passes below the tab top (bottom + height) change: over each tab the cutter rises to the tab top for the tab width plus the cutter's diameter, so the cutter's edge never enters the tab. Steps up and down are straight Z moves at the plunge feed; no ramps yet.
@@ -81,7 +90,8 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 3. Tool library. *(done)*
 4. 2D Contour with toolpath preview. *(done)*
 5. GRBL post (first air cut). *(done)*
-6. Pocket. 7. Drilling/boring. 8. Adaptive clearing. 9. Simulation.
+6. Pocket. *(done)*
+7. Drilling/boring. 8. Adaptive clearing. 9. Simulation.
 
 ## Build notes
 - **Check the real app, not only tests.** The bite 1–3 tests read the ribbon table and passed while the real ribbon was fine, but the user's PC ran an old local `arlen` commit (6ce710c480, never pushed) because `git pull` stopped on the diverged branch. Ask for `git log -1 --oneline` when the app looks wrong.

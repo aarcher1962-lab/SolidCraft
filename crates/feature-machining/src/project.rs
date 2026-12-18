@@ -12,7 +12,7 @@ use crate::{MachiningError, Result};
 /// The sidecar format this build writes. A file with a higher number is refused rather than
 /// read half-way, so an older build never drops what a newer one saved.
 /// 1: setups with names. 2: setups gain stock and a work origin. 3: setups gain operations.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// The largest sidecar read (bytes). Projects are small; anything bigger is not ours.
 pub const MAX_SIDECAR_BYTES: usize = 8 * 1024 * 1024;
@@ -187,10 +187,7 @@ impl Project {
         op.validate()?;
         op.id = self.take_id()?;
         op.name = name.map(clean_name).filter(|n| !n.is_empty()).unwrap_or_else(|| {
-            let what = match op.kind {
-                Kind::Contour(_) => "Contour",
-            };
-            format!("{what} {}", count + 1)
+            format!("{} {}", op.kind.label(), count + 1)
         });
         // `setup` was found above, and nothing between removed it.
         if let Some(s) = self.setups.iter_mut().find(|s| s.id == setup) {
@@ -352,8 +349,9 @@ mod tests {
         assert_eq!(p.setup(s).map(|s| s.operations.iter().map(|o| o.name.clone()).collect::<Vec<_>>()), Some(vec!["Contour 1".into(), "Cut out".into()]));
         assert!(p.add_operation(99, None, tool.clone(), Kind::Contour(Contour::default())).is_err());
         p.edit_operation(a, |o| {
-            let Kind::Contour(c) = &mut o.kind;
-            c.side = Side::Inside;
+            if let Kind::Contour(c) = &mut o.kind {
+                c.side = Side::Inside;
+            }
         })
         .expect("edits");
         assert!(p.edit_operation(a, |o| o.tool.diameter = -1.0).is_err(), "a bad tool changes nothing");

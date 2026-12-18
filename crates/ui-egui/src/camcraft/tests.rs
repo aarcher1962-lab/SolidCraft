@@ -108,6 +108,24 @@ fn a_new_contour_shows_its_summary_and_draws_its_toolpath() {
     assert!(h.app.camcraft.error.as_deref().is_some_and(|e| e.starts_with("save the design first")), "{:?}", h.app.camcraft.error);
     assert!(h.app.camcraft.posted.is_none());
 
+    // A pocket on the plate's top: cleared down to it, with no side or tabs to set.
+    let top = faces["faces"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|f| f["plane_normal"][2].as_f64().is_some_and(|z| (z - 1.0).abs() < 1e-6))
+        .and_then(|f| f["index"].as_u64())
+        .expect("top face");
+    let before = h.app.camcraft.operation;
+    run(&mut h.app, "machining.operation.add", &json!({"setup": 1, "tool": 1, "kind": "pocket", "face": {"body": "Plate", "index": top}}));
+    assert!(h.app.camcraft.error.is_none(), "{:?}", h.app.camcraft.error);
+    h.frame();
+    let pocket = h.app.camcraft.path.as_ref().expect("pocket toolpath");
+    assert!(matches!(pocket.summary, Ok((1, _, _))), "one 1 mm pass: {:?}", pocket.summary);
+    h.app.camcraft.operation = before;
+    h.app.camcraft.path = None;
+    h.frame();
+
     // A tool too big for the outline: the card says why instead of drawing.
     let op = h.app.camcraft.operation;
     run(&mut h.app, "machining.operation.edit", &json!({"operation": op, "side": "inside", "stock_to_leave": 40}));

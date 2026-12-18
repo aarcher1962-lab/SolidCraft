@@ -4,9 +4,10 @@
 use cavalier_contours::polyline::{PlineSource, PlineSourceMut, Polyline, seg_arc_radius_and_center, seg_length};
 use cad_geom::det::{acos, atan2, cos, hypot, sin};
 use cavalier_contours::polyline::PlineVertex;
+use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::operation::{Contour, Direction, Side};
+use crate::operation::{Contour, Direction, Pocket, Side};
 use crate::profile::Profile;
 use crate::tools::Tool;
 use crate::{MachiningError, Result};
@@ -218,6 +219,166 @@ fn cut_round(b: &mut Builder, segs: &[Seg], tabs: &[(f64, f64)], z: f64, tab_top
     Ok(())
 }
 
+/// The bottom and the pass depths of a cut from `stock_top` down to `bottom`, refused when the
+/// tool's flutes are shorter than the cut is deep.
+fn cut_depths(bottom: f64, tool: &Tool, stock_top: f64) -> Result<(f64, Vec<f64>)> {
+    if !stock_top.is_finite() {
+        return Err(MachiningError::Invalid("the stock top is not a usable number".into()));
+    }
+    let depth = stock_top - bottom;
+    if depth > tool.flute_length + 1e-9 {
+        return Err(MachiningError::Invalid(format!(
+            "the cut is {depth:.2} mm deep but the tool's flutes are only {:.2} mm long: choose a longer tool, or cut less deep",
+            tool.flute_length
+        )));
+    }
+    Ok((bottom, pass_depths(stock_top, bottom, tool.cutting.stepdown)?))
+}
+
+/// Most rings one pocket level is cleared in; bounds work on hostile input.
+pub const MAX_RINGS: usize = 20_000;
+
+/// Most islands a pocket leaves.
+pub const MAX_ISLANDS: usize = 1000;
+
+/// The pocket toolpath inside `outer` (the floor's outline), leaving `islands`, from the stock
+/// top at `stock_top` down to the floor plus the pocket's bottom offset.
+///
+/// The area is cleared in rings: the first one a tool radius (plus stock to leave) inside the wall
+/// and outside each island, then each next one a stepover further in, until nothing is left. Each
+/// depth pass cuts the rings from the middle out, so the last ring of each pass is the wall's.
+/// Rings are joined by a short cut when the next one starts within one and a half stepovers;
+/// otherwise the cutter lifts above the stock, moves, drops to just above the last pass's depth
+/// (already cleared) and plunges.
+pub fn pocket(outer: &Profile, islands: &[Profile], p: &Pocket, tool: &Tool, stock_top: f64) -> Result<Toolpath> {
+    outer.validate()?;
+    if islands.len() > MAX_ISLANDS {
+        return Err(MachiningError::Invalid(format!("a pocket can leave at most {MAX_ISLANDS} islands")));
+    }
+    for island in islands {
+        island.validate()?;
+    }
+    p.validate()?;
+    tool.validate()?;
+    let (_, depths) = cut_depths(outer.z + p.bottom_offset, tool, stock_top)?;
+
+    // The region: the wall anticlockwise, each island clockwise (a hole in the shape).
+    let mut plines = vec![outer.anticlockwise_pline()];
+    for island in islands {
+        let mut pl = island.anticlockwise_pline();
+        pl.invert_direction_mut();
+        plines.push(pl);
+    }
+    let shape = Shape::from_plines(plines);
+    let options = ShapeOffsetOptions::new();
+    let radius = tool.diameter / 2.0;
+    let step = (tool.diameter * tool.cutting.stepover).max(0.01);
+    let rings_of = |sh: &Shape<f64>| -> Vec<Polyline<f64>> {
+        sh.ccw_plines
+            .iter()
+            .chain(sh.cw_plines.iter())
+            .map(|ip| ip.polyline.clone())
+            .filter(|pl| pl.is_closed() && pl.vertex_count() >= 2 && pl.area().abs() > 1e-9)
+            .collect()
+    };
+    // Each level's rings, wall first. A level ends the clearing when no ring fits a further 0.9 of
+    // a radius in: then every point inside the last rings is within the cutter's reach.
+    let mut levels: Vec<Vec<Polyline<f64>>> = Vec::new();
+    let mut current = shape.parallel_offset(radius + p.stock_to_leave, &options);
+    let mut rings_total = 0;
+    loop {
+        let rings = rings_of(&current);
+        if rings.is_empty() {
+            break;
+        }
+        rings_total += rings.len();
+        if rings_total > MAX_RINGS {
+            return Err(MachiningError::Invalid(format!("the pocket needs more than {MAX_RINGS} rings: use a larger tool or stepover")));
+        }
+        levels.push(rings);
+        let mut next = current.parallel_offset(step, &options);
+        if rings_of(&next).is_empty() && step > 0.9 * radius {
+            next = current.parallel_offset(0.9 * radius, &options);
+        }
+        current = next;
+    }
+    if levels.is_empty() {
+        return Err(MachiningError::Invalid(format!("a {:.3} mm tool doesn't fit inside this pocket", tool.diameter)));
+    }
+    // Rings keep the shape's turning: anticlockwise round the walls, clockwise round islands. That
+    // is climb milling with a clockwise spindle; conventional turns them all round.
+    let turn = p.direction == Direction::Conventional;
+    let levels: Vec<Vec<Vec<Seg>>> = levels
+        .into_iter()
+        .map(|rings| {
+            rings
+                .into_iter()
+                .map(|mut pl| {
+                    if turn {
+                        pl.invert_direction_mut();
+                    }
+                    let v: Vec<_> = pl.iter_vertexes().collect();
+                    v.iter().enumerate().filter_map(|(i, v1)| v.get(i + 1).or(v.first()).map(|v2| Seg::new(*v1, *v2))).collect()
+                })
+                .collect()
+        })
+        .collect();
+
+    let clear = stock_top + p.clearance;
+    let lift = stock_top + FEED_HEIGHT.min(p.clearance);
+    let feed = tool.cutting.feed;
+    let plunge = tool.cutting.plunge_feed;
+    let reach = 1.5 * step;
+    let mut b = Builder { moves: Vec::new(), at: None, cut: 0.0, rapid: 0.0, minutes: 0.0 };
+    let mut above = stock_top;
+    for &z in &depths {
+        // Just above the depth already cleared: rapids may drop this far inside the pocket.
+        let drop_to = (above + 0.5).min(lift);
+        let mut last_level: Option<usize> = None;
+        for (level, rings) in levels.iter().enumerate().rev() {
+            let mut left: Vec<&Vec<Seg>> = rings.iter().collect();
+            while !left.is_empty() {
+                let here = b.at.map_or([0.0, 0.0], |a| [a[0], a[1]]);
+                // The nearest ring next, started at its nearest corner.
+                let (pick, start, gap) = left
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(k, segs)| segs.iter().enumerate().map(move |(i, sg)| (k, i, hypot(sg.from[0] - here[0], sg.from[1] - here[1]))))
+                    .fold((0, 0, f64::INFINITY), |best, c| if c.2 < best.2 { c } else { best });
+                let segs = left.swap_remove(pick);
+                let mut ring: Vec<Seg> = segs[start..].to_vec();
+                ring.extend_from_slice(&segs[..start]);
+                let Some(first) = ring.first().map(|sg| sg.from) else { continue };
+                let joins = b.at.is_some_and(|a| (a[2] - z).abs() < 1e-9) && last_level.is_some_and(|l| l == level + 1 || l == level) && gap <= reach;
+                if joins {
+                    b.line([first[0], first[1], z], feed)?;
+                } else {
+                    if let Some(a) = b.at
+                        && a[2] < lift
+                    {
+                        b.rapid([a[0], a[1], lift])?;
+                    }
+                    if b.at.is_none() {
+                        b.rapid([first[0], first[1], clear])?;
+                    }
+                    b.rapid([first[0], first[1], lift])?;
+                    if drop_to < lift {
+                        b.rapid([first[0], first[1], drop_to])?;
+                    }
+                    b.line([first[0], first[1], z], plunge)?;
+                }
+                cut_round(&mut b, &ring, &[], z, z, feed, plunge)?;
+                last_level = Some(level);
+            }
+        }
+        above = z;
+    }
+    if let Some(a) = b.at {
+        b.rapid([a[0], a[1], clear])?;
+    }
+    Ok(Toolpath { moves: b.moves, passes: depths.len(), cut_length: b.cut, rapid_length: b.rapid, minutes: b.minutes })
+}
+
 /// The 2D contour toolpath round `profile`, from the stock top at `stock_top` down to the
 /// profile's height plus the contour's bottom offset, with `tool`'s feeds and stepdown.
 pub fn contour(profile: &Profile, c: &Contour, tool: &Tool, stock_top: f64) -> Result<Toolpath> {
@@ -227,15 +388,8 @@ pub fn contour(profile: &Profile, c: &Contour, tool: &Tool, stock_top: f64) -> R
     if !stock_top.is_finite() {
         return Err(MachiningError::Invalid("the stock top is not a usable number".into()));
     }
-    let bottom = profile.z + c.bottom_offset;
+    let (bottom, depths) = cut_depths(profile.z + c.bottom_offset, tool, stock_top)?;
     let depth = stock_top - bottom;
-    if depth > tool.flute_length + 1e-9 {
-        return Err(MachiningError::Invalid(format!(
-            "the cut is {depth:.2} mm deep but the tool's flutes are only {:.2} mm long: choose a longer tool, or cut less deep",
-            tool.flute_length
-        )));
-    }
-    let depths = pass_depths(stock_top, bottom, tool.cutting.stepdown)?;
 
     // The anticlockwise outline offsets to its left (inward) for a positive distance.
     let base = profile.anticlockwise_pline();
@@ -434,6 +588,96 @@ mod tests {
         for bad in [Tabs { count: 65, ..Tabs::default() }, Tabs { width: f64::NAN, ..Tabs::default() }, Tabs { height: 0.0, ..Tabs::default() }] {
             assert!(Contour { tabs: bad, ..Contour::default() }.validate().is_err(), "{bad:?}");
         }
+    }
+
+    /// The grid points inside `outer` and away from `holes` (rectangles [x0, y0, x1, y1]) that the
+    /// deepest pass never brings within the cutter's radius, leaving out the square inside corners
+    /// a round cutter can't reach; and the closest a cut comes to a hole.
+    fn coverage(path: &Toolpath, r: f64, outer: [f64; 4], holes: &[[f64; 4]]) -> (Vec<[f64; 2]>, f64) {
+        let low = path.moves.iter().map(|m| m.to()[2]).fold(f64::INFINITY, f64::min);
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        for (rapid, run) in preview(path, 0.01) {
+            if rapid {
+                continue;
+            }
+            for w in run.windows(2) {
+                if (w[0][2] - low).abs() > 1e-9 || (w[1][2] - low).abs() > 1e-9 {
+                    continue;
+                }
+                let n = (hypot(w[1][0] - w[0][0], w[1][1] - w[0][1]) / 0.1).ceil().max(1.0) as usize;
+                for i in 0..=n {
+                    let t = i as f64 / n as f64;
+                    pts.push([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]);
+                }
+            }
+        }
+        let inside = |p: [f64; 2], b: [f64; 4]| p[0] > b[0] && p[0] < b[2] && p[1] > b[1] && p[1] < b[3];
+        let mut missed = Vec::new();
+        let mut x = outer[0] + 0.25;
+        while x < outer[2] {
+            let mut y = outer[1] + 0.25;
+            while y < outer[3] {
+                let q = [x, y];
+                let near_hole = holes.iter().any(|h| inside(q, [h[0] - 0.3, h[1] - 0.3, h[2] + 0.3, h[3] + 0.3]));
+                let corner = (x - outer[0]).min(outer[2] - x) < r && (y - outer[1]).min(outer[3] - y) < r;
+                if !near_hole && !corner && !pts.iter().any(|p| hypot(p[0] - x, p[1] - y) <= r + 1e-6) {
+                    missed.push(q);
+                }
+                y += 0.5;
+            }
+            x += 0.5;
+        }
+        let closest = pts
+            .iter()
+            .flat_map(|p| holes.iter().map(move |h| hypot((h[0] - p[0]).max(p[0] - h[2]).max(0.0), (h[1] - p[1]).max(p[1] - h[3]).max(0.0))))
+            .fold(f64::INFINITY, f64::min);
+        (missed, closest)
+    }
+
+    #[test]
+    fn a_pocket_clears_everything_inside_its_walls() {
+        let t = tool();
+        let r = t.diameter / 2.0;
+        let p = Pocket { bottom_offset: 0.0, ..Pocket::default() };
+        let path = pocket(&rect(40.0, 25.0), &[], &p, &t, 3.0).expect("pocket");
+        assert_eq!(path.passes, 3);
+        let (missed, _) = coverage(&path, r, [0.0, 0.0, 40.0, 25.0], &[]);
+        assert!(missed.is_empty(), "floor points never under the cutter: {missed:?}");
+        // Never outside the wall: cuts stay a radius inside.
+        let [x0, y0, x1, y1] = cut_box(&path);
+        assert!(x0 >= r - 1e-6 && y0 >= r - 1e-6 && x1 <= 40.0 - r + 1e-6 && y1 <= 25.0 - r + 1e-6, "{x0} {y0} {x1} {y1}");
+        // The floor is the deepest cut; rapids inside the pocket never go below the last pass.
+        let lowest = path.moves.iter().map(|m| m.to()[2]).fold(f64::INFINITY, f64::min);
+        assert!(lowest.abs() < 1e-9);
+        assert_eq!(path.moves.last().map(|m| m.to()[2]), Some(8.0), "ends clear");
+    }
+
+    #[test]
+    fn a_pocket_leaves_its_islands_and_turns_climb() {
+        let t = tool();
+        let r = t.diameter / 2.0;
+        let v = |x: f64, y: f64| Vertex { x, y, bulge: 0.0 };
+        let island = Profile { z: 0.0, vertices: vec![v(15.0, 10.0), v(25.0, 10.0), v(25.0, 15.0), v(15.0, 15.0)] };
+        let path = pocket(&rect(40.0, 25.0), &[island], &Pocket::default(), &t, 2.0).expect("pocket");
+        let (missed, closest) = coverage(&path, r, [0.0, 0.0, 40.0, 25.0], &[[15.0, 10.0, 25.0, 15.0]]);
+        assert!(missed.is_empty(), "missed round the island: {missed:?}");
+        assert!(closest >= r - 0.011, "the cutter's centre stays a radius off the island (chords sag 0.01 mm): {closest}");
+        // Climb: the last (wall) ring of the deepest pass runs anticlockwise.
+        let low = path.moves.iter().map(|m| m.to()[2]).fold(f64::INFINITY, f64::min);
+        let wall: Vec<[f64; 3]> = path.moves.iter().rev().skip(1).take_while(|m| !matches!(m, Move::Rapid { .. }) && (m.to()[2] - low).abs() < 1e-9).map(Move::to).collect();
+        let n = wall.len();
+        let area: f64 = (0..n).map(|i| wall[i][0] * wall[(i + 1) % n][1] - wall[(i + 1) % n][0] * wall[i][1]).sum::<f64>() / 2.0;
+        assert!(area < 0.0, "reversed list: the wall ring runs anticlockwise");
+    }
+
+    #[test]
+    fn pockets_too_small_or_too_deep_are_refused() {
+        let t = tool();
+        assert!(pocket(&rect(2.0, 2.0), &[], &Pocket::default(), &t, 2.0).is_err(), "a 3.175 mm cutter doesn't fit a 2 mm pocket");
+        assert!(pocket(&rect(40.0, 25.0), &[], &Pocket::default(), &t, 20.0).is_err(), "deeper than the flutes");
+        assert!(pocket(&rect(40.0, 25.0), &[], &Pocket { stock_to_leave: -1.0, ..Pocket::default() }, &t, 2.0).is_err());
+        let bad = Profile { z: f64::NAN, vertices: rect(4.0, 4.0).vertices };
+        assert!(pocket(&rect(40.0, 25.0), &[bad], &Pocket::default(), &t, 2.0).is_err());
     }
 
     #[test]

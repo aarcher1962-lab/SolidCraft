@@ -6,7 +6,7 @@ use serde_json::Value;
 use solidcraft_engine::params::bad;
 use solidcraft_engine::{Result, Session};
 use solidcraft_feature_machining::toolpath::{self, Move};
-use solidcraft_feature_machining::{Contour, Direction, FaceRef, Kind, Operation, Project, Side};
+use solidcraft_feature_machining::{Contour, Direction, FaceRef, Kind, Operation, Pocket, Project, Side};
 
 use crate::{ProjectReport, geometry, model_bounds, reply, report, store, tools};
 
@@ -15,6 +15,10 @@ use crate::{ProjectReport, geometry, model_bounds, reply, report, store, tools};
 #[serde(deny_unknown_fields)]
 pub struct AddParams {
     pub setup: u32,
+    /// What it cuts: a contour (default) or a pocket.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub kind: Option<OpKind>,
     /// The library tool it cuts with; a copy is kept in the operation.
     pub tool: u32,
     /// The face whose outline is cut: `{body, index}`. Missing: the face picked in the design.
@@ -38,6 +42,15 @@ pub struct AddParams {
     /// Holding tabs: any of count, width, height (mm).
     #[serde(default)]
     pub tabs: Option<TabsChange>,
+}
+
+/// The kinds of operation `machining.operation.add` makes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpKind {
+    #[default]
+    Contour,
+    Pocket,
 }
 
 /// Holding-tab values to change; missing ones keep their value.
@@ -136,52 +149,84 @@ pub struct ToolpathReport {
 
 /// An operation's toolpath from the model as it is now, below a stock top at `stock_top`.
 pub(crate) fn compute(s: &mut Session, cmd: &str, op: &Operation, stock_top: f64) -> Result<toolpath::Toolpath> {
-    let Kind::Contour(c) = &op.kind;
-    let profile = geometry::face_profile(s, cmd, &c.face)?;
-    toolpath::contour(&profile, c, &op.tool, stock_top).map_err(|e| bad(cmd, format!("{}: {e}", op.name)))
-}
-
-fn contour_of(op: &mut Operation) -> &mut Contour {
-    match &mut op.kind {
-        Kind::Contour(c) => c,
+    match &op.kind {
+        Kind::Contour(c) => {
+            let profile = geometry::face_profile(s, cmd, &c.face)?;
+            toolpath::contour(&profile, c, &op.tool, stock_top)
+        }
+        Kind::Pocket(p) => {
+            let (outer, islands) = geometry::face_region(s, cmd, &p.face, true)?;
+            toolpath::pocket(&outer, &islands, p, &op.tool, stock_top)
+        }
     }
+    .map_err(|e| bad(cmd, format!("{}: {e}", op.name)))
 }
 
-/// Applies the contour fields a command was given.
-fn apply(
-    c: &mut Contour,
+/// The values a command gives an operation; each missing one keeps its value.
+#[derive(Debug, Clone, Copy, Default)]
+struct Changes {
     side: Option<Side>,
     direction: Option<Direction>,
     bottom_offset: Option<f64>,
     stock_to_leave: Option<f64>,
     clearance: Option<f64>,
     tabs: Option<TabsChange>,
-) {
-    if let Some(t) = tabs {
-        if let Some(v) = t.count {
-            c.tabs.count = v;
+}
+
+/// Applies `ch` to an operation's kind; refuses values its kind doesn't have.
+fn apply(kind: &mut Kind, ch: &Changes) -> std::result::Result<(), String> {
+    match kind {
+        Kind::Contour(c) => {
+            if let Some(t) = ch.tabs {
+                if let Some(v) = t.count {
+                    c.tabs.count = v;
+                }
+                if let Some(v) = t.width {
+                    c.tabs.width = v;
+                }
+                if let Some(v) = t.height {
+                    c.tabs.height = v;
+                }
+            }
+            if let Some(v) = ch.side {
+                c.side = v;
+            }
+            set(&mut c.direction, &mut c.bottom_offset, &mut c.stock_to_leave, &mut c.clearance, ch);
         }
-        if let Some(v) = t.width {
-            c.tabs.width = v;
+        Kind::Pocket(p) => {
+            if ch.side.is_some() {
+                return Err("a pocket has no cut side: it clears inside its floor's outline".into());
+            }
+            if ch.tabs.is_some() {
+                return Err("a pocket has no holding tabs: they are for contours that cut through".into());
+            }
+            set(&mut p.direction, &mut p.bottom_offset, &mut p.stock_to_leave, &mut p.clearance, ch);
         }
-        if let Some(v) = t.height {
-            c.tabs.height = v;
-        }
     }
-    if let Some(v) = side {
-        c.side = v;
+    Ok(())
+}
+
+/// The values every kind has.
+fn set(direction: &mut Direction, bottom_offset: &mut f64, stock_to_leave: &mut f64, clearance: &mut f64, ch: &Changes) {
+    if let Some(v) = ch.direction {
+        *direction = v;
     }
-    if let Some(v) = direction {
-        c.direction = v;
+    if let Some(v) = ch.bottom_offset {
+        *bottom_offset = v;
     }
-    if let Some(v) = bottom_offset {
-        c.bottom_offset = v;
+    if let Some(v) = ch.stock_to_leave {
+        *stock_to_leave = v;
     }
-    if let Some(v) = stock_to_leave {
-        c.stock_to_leave = v;
+    if let Some(v) = ch.clearance {
+        *clearance = v;
     }
-    if let Some(v) = clearance {
-        c.clearance = v;
+}
+
+/// Points an operation of `kind` at `face`.
+fn set_face(kind: &mut Kind, face: FaceRef) {
+    match kind {
+        Kind::Contour(c) => c.face = face,
+        Kind::Pocket(p) => p.face = face,
     }
 }
 
@@ -192,18 +237,21 @@ fn parse<T: serde::de::DeserializeOwned>(cmd: &str, p: &Value) -> Result<T> {
 pub(crate) fn add(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "machining.operation.add";
     let a: AddParams = parse(CMD, p)?;
+    let pocket = a.kind == Some(OpKind::Pocket);
     let face = match a.face {
         Some(f) => f,
+        None if pocket => geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the pocket's flat floor first, then add the pocket"))?,
         None => geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the flat face to cut round first, then add the contour"))?,
     };
     // Read the outline now, so a face that can't be cut is refused before anything is added.
     geometry::face_profile(s, CMD, &face)?;
     let tool = tools::tool(CMD, a.tool)?;
-    let mut contour = Contour { face, ..Contour::default() };
-    apply(&mut contour, a.side, a.direction, a.bottom_offset, a.stock_to_leave, a.clearance, a.tabs);
+    let mut kind = if pocket { Kind::Pocket(Pocket { face, ..Pocket::default() }) } else { Kind::Contour(Contour { face, ..Contour::default() }) };
+    let changes = Changes { side: a.side, direction: a.direction, bottom_offset: a.bottom_offset, stock_to_leave: a.stock_to_leave, clearance: a.clearance, tabs: a.tabs };
+    apply(&mut kind, &changes).map_err(|e| bad(CMD, e))?;
     let model = model_bounds(s);
     let (operation, entry) = store::edit(s, CMD, |project: &mut Project| {
-        project.add_operation(a.setup, a.name.as_deref(), tool, Kind::Contour(contour)).map_err(|e| bad(CMD, e.to_string()))
+        project.add_operation(a.setup, a.name.as_deref(), tool, kind).map_err(|e| bad(CMD, e.to_string()))
     })?;
     reply(CMD, OperationChanged { operation, project: report(&entry, model) })
 }
@@ -215,6 +263,12 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         geometry::face_profile(s, CMD, face)?;
     }
     let tool = e.tool.map(|id| tools::tool(CMD, id)).transpose()?;
+    let changes = Changes { side: e.side, direction: e.direction, bottom_offset: e.bottom_offset, stock_to_leave: e.stock_to_leave, clearance: e.clearance, tabs: e.tabs };
+    // Try the changes on a copy first, so a value its kind doesn't have changes nothing.
+    let mut kind = store::with(s, CMD, |entry| {
+        entry.project.operation(e.operation).map(|(_, o)| o.kind.clone()).ok_or_else(|| bad(CMD, format!("no operation {}", e.operation)))
+    })?;
+    apply(&mut kind, &changes).map_err(|err| bad(CMD, err))?;
     let model = model_bounds(s);
     let ((), entry) = store::edit(s, CMD, |project: &mut Project| {
         project
@@ -225,11 +279,10 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(tool) = tool {
                     op.tool = tool;
                 }
-                let c = contour_of(op);
                 if let Some(face) = e.face {
-                    c.face = face;
+                    set_face(&mut kind, face);
                 }
-                apply(c, e.side, e.direction, e.bottom_offset, e.stock_to_leave, e.clearance, e.tabs);
+                op.kind = kind;
             })
             .map_err(|err| bad(CMD, err.to_string()))
     })?;

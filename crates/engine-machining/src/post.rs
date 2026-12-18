@@ -8,7 +8,7 @@ use serde_json::Value;
 use solidcraft_engine::params::bad;
 use solidcraft_engine::{Result, Session};
 use solidcraft_feature_machining::post::{self, PostInput, PostOperation};
-use solidcraft_feature_machining::{Kind, OriginCorner, OriginHeight, Setup, WorkOrigin};
+use solidcraft_feature_machining::{OriginCorner, OriginHeight, Setup, WorkOrigin};
 
 use crate::{model_bounds, ops, reply, store};
 
@@ -101,8 +101,7 @@ pub(crate) fn post(s: &mut Session, p: &Value) -> Result<Value> {
     let mut paths = Vec::with_capacity(setup.operations.len());
     let mut safe_z = stock.max[2];
     for op in &setup.operations {
-        let Kind::Contour(c) = &op.kind;
-        safe_z = safe_z.max(stock.max[2] + c.clearance);
+        safe_z = safe_z.max(stock.max[2] + op.kind.clearance());
         paths.push(ops::compute(s, CMD, op, stock.max[2])?);
     }
     let operations: Vec<PostOperation> =

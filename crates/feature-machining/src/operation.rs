@@ -124,17 +124,72 @@ impl Contour {
     }
 }
 
+/// A pocket: clear everything inside a floor face's outline down to the floor, in depth passes and
+/// rings that step out from the middle to the wall, leaving islands (bosses standing on the floor).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pocket {
+    /// The pocket's floor: a flat face whose outer outline is the pocket's wall.
+    pub face: FaceRef,
+    pub direction: Direction,
+    /// The floor's height below (negative) or above the face (mm).
+    pub bottom_offset: f64,
+    /// Material left on the walls and islands (mm).
+    pub stock_to_leave: f64,
+    /// Rapid moves run this far above the stock top (mm).
+    pub clearance: f64,
+}
+
+impl Default for Pocket {
+    fn default() -> Self {
+        Self { face: FaceRef::default(), direction: Direction::Climb, bottom_offset: 0.0, stock_to_leave: 0.0, clearance: 5.0 }
+    }
+}
+
+impl Pocket {
+    /// Refuses values a pocket can't cut with (the same ranges as a contour's).
+    pub fn validate(&self) -> Result<()> {
+        Contour { bottom_offset: self.bottom_offset, stock_to_leave: self.stock_to_leave, clearance: self.clearance, ..Contour::default() }.validate()
+    }
+}
+
 /// What an operation does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Kind {
     Contour(Contour),
+    Pocket(Pocket),
 }
 
 impl Kind {
     pub fn validate(&self) -> Result<()> {
         match self {
             Kind::Contour(c) => c.validate(),
+            Kind::Pocket(p) => p.validate(),
+        }
+    }
+
+    /// The face the operation follows.
+    pub fn face(&self) -> &FaceRef {
+        match self {
+            Kind::Contour(c) => &c.face,
+            Kind::Pocket(p) => &p.face,
+        }
+    }
+
+    /// How far above the stock top its rapids run (mm).
+    pub fn clearance(&self) -> f64 {
+        match self {
+            Kind::Contour(c) => c.clearance,
+            Kind::Pocket(p) => p.clearance,
+        }
+    }
+
+    /// The kind's name for new operations ("Contour 2").
+    pub fn label(&self) -> &'static str {
+        match self {
+            Kind::Contour(_) => "Contour",
+            Kind::Pocket(_) => "Pocket",
         }
     }
 }

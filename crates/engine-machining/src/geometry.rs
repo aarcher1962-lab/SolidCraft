@@ -40,26 +40,71 @@ fn face_row(s: &mut Session, cmd: &str, face: &FaceRef) -> Result<Value> {
 
 /// The outer outline of `face`, which must be flat and square to Z (the router's axis).
 pub fn face_profile(s: &mut Session, cmd: &str, face: &FaceRef) -> Result<Profile> {
+    face_region(s, cmd, face, false).map(|(outer, _)| outer)
+}
+
+/// The outer outline of a flat floor `face`, and its islands: the inner loops whose wall rises
+/// above the floor (a boss standing on it). Inner loops whose wall goes down (a hole in the floor)
+/// are left out: over a hole there is nothing to cut at the floor's height. A loop whose wall
+/// can't be read counts as an island, which leaves material rather than cutting into it.
+pub fn face_region(s: &mut Session, cmd: &str, face: &FaceRef, islands: bool) -> Result<(Profile, Vec<Profile>)> {
     let row = face_row(s, cmd, face)?;
     if row.get("surface_type").and_then(Value::as_str) != Some("plane") {
-        return Err(bad(cmd, "pick a flat face: a contour follows the outline of a flat face"));
+        return Err(bad(cmd, "pick a flat face: an operation follows the outline of a flat face"));
     }
     let index = row.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "the face has no index"))?;
     let state = s.world_state()?;
     let body = state.body(&face.body).ok_or_else(|| bad(cmd, format!("no body \"{}\"", face.body)))?;
     let query = solidcraft_kernel::query::Query::of(&body.body);
     let loops = query.face_loops(index).ok_or_else(|| bad(cmd, "the face's edges could not be read"))?;
-    let mut best: Option<Profile> = None;
+    let mut found: Vec<(Profile, Option<u32>)> = Vec::new();
     for l in loops {
         let TopoLoop::Edges(edges) = l else { continue };
         let profile = loop_profile(&body.body, &query, cmd, &edges)?;
-        if best.as_ref().is_none_or(|b| profile.area().abs() > b.area().abs()) {
-            best = Some(profile);
+        found.push((profile, edges.first().map(|(e, _)| *e)));
+    }
+    let outer = found
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.0.area().abs().total_cmp(&b.1.0.area().abs()))
+        .map(|(i, _)| i)
+        .ok_or_else(|| bad(cmd, "the face has no outline"))?;
+    let (profile, _) = found.swap_remove(outer);
+    profile.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    let mut kept = Vec::new();
+    if islands {
+        for (inner, edge) in found {
+            let rises = edge.and_then(|e| usize::try_from(e).ok()).and_then(|e| wall_rises(&query, e, index, profile.z));
+            if rises != Some(false) {
+                inner.validate().map_err(|e| bad(cmd, e.to_string()))?;
+                kept.push(inner);
+            }
         }
     }
-    let profile = best.ok_or_else(|| bad(cmd, "the face has no outline"))?;
-    profile.validate().map_err(|e| bad(cmd, e.to_string()))?;
-    Ok(profile)
+    Ok((profile, kept))
+}
+
+/// Whether the wall on the far side of edge `e` from face `floor` rises above `z` (an island) or
+/// falls below it (a hole); `None` when it can't be told.
+fn wall_rises(query: &solidcraft_kernel::query::Query<'_>, e: usize, floor: usize, z: f64) -> Option<bool> {
+    let wall = query.edge_faces(e).into_iter().find(|f| *f != floor)?;
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for l in query.face_loops(wall)? {
+        let TopoLoop::Edges(edges) = l else { continue };
+        for (edge, _) in edges.iter().take(10_000) {
+            for (_, p) in query.edge_points(usize::try_from(*edge).ok()?, 0.1).unwrap_or_default() {
+                low = low.min(p.z);
+                high = high.max(p.z);
+            }
+        }
+    }
+    if high > z + SAME {
+        Some(true)
+    } else if low < z - SAME {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// One loop of edges as an outline, checking that it lies flat at one height and joins up.
@@ -71,7 +116,7 @@ fn loop_profile(body: &solidcraft_kernel::Body, query: &solidcraft_kernel::query
     let flat = |p: Vec3, z: &mut Option<f64>| -> Result<()> {
         let at = *z.get_or_insert(p.z);
         if (p.z - at).abs() > SAME {
-            return Err(bad(cmd, "pick a face square to Z: a contour is cut at one height"));
+            return Err(bad(cmd, "pick a face square to Z: it is cut at one height"));
         }
         Ok(())
     };

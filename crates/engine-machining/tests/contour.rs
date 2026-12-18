@@ -178,3 +178,52 @@ fn flat_low(s: &mut Session) -> f64 {
     let p = s.execute("machining.project", &json!({})).expect("project");
     p["model_box"]["min"][2].as_f64().expect("min z")
 }
+
+#[test]
+fn a_pocket_clears_round_a_boss_and_over_a_hole() {
+    let mut s = session();
+    s.execute("solid.box", &json!({"length": 60, "width": 40, "height": 10, "body_name": "Block"})).expect("box");
+    let measured = s.execute("machining.setup.add", &json!({})).expect("setup");
+    let min: Vec<f64> = serde_json::from_value(measured["project"]["model_box"]["min"].clone()).expect("min");
+    let max: Vec<f64> = serde_json::from_value(measured["project"]["model_box"]["max"].clone()).expect("max");
+    let (cx, cy, top) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, max[2]);
+    // A boss standing on the top face (an island), and a hole through it (not one).
+    s.execute("solid.cylinder", &json!({"diameter": 10, "height": 5, "base": [cx - 10.0, cy, top], "operation": "join", "targets": ["Block"]})).expect("boss");
+    s.execute("solid.cylinder", &json!({"diameter": 6, "height": 10, "base": [cx + 15.0, cy, min[2]], "operation": "cut", "targets": ["Block"]})).expect("hole");
+    let faces = s.execute("model.faces", &json!({"body": "Block"})).expect("faces");
+    let floor = faces["faces"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|f| f["plane_normal"][2].as_f64().is_some_and(|z| (z - 1.0).abs() < 1e-6) && f["centroid"][2].as_f64().is_some_and(|z| (z - top).abs() < 1e-6))
+        .find_map(|f| f["index"].as_u64())
+        .expect("the block's top");
+    let added = s
+        .execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "kind": "pocket", "face": {"body": "Block", "index": floor}}))
+        .expect("pocket");
+    assert_eq!(added["project"]["setups"][0]["operations"][0]["name"], "Pocket 1");
+    assert_eq!(added["project"]["setups"][0]["operations"][0]["kind"], "pocket");
+    let op = added["operation"].as_u64().expect("id");
+    let refused = s.execute("machining.operation.edit", &json!({"operation": op, "tabs": {"count": 2}})).expect_err("no tabs on a pocket");
+    assert!(refused.to_string().contains("no holding tabs"), "{refused}");
+
+    let path = s.execute("machining.toolpath", &json!({"operation": op})).expect("toolpath");
+    // Stock top: 1 mm over the boss; the floor is the block's top: 6 mm in 1 mm passes.
+    assert_eq!(path["passes"], 6);
+    let r = 3.175 / 2.0;
+    let floor_points: Vec<[f64; 3]> = path["preview"]
+        .as_array()
+        .expect("strokes")
+        .iter()
+        .filter(|s| s["rapid"] == false)
+        .flat_map(|s| s["points"].as_array().cloned().unwrap_or_default())
+        .filter_map(|p| serde_json::from_value::<[f64; 3]>(p).ok())
+        .filter(|p| (p[2] - top).abs() < 1e-9)
+        .collect();
+    assert!(!floor_points.is_empty());
+    let off_boss = floor_points.iter().map(|p| cad_geom::det::hypot(p[0] - (cx - 10.0), p[1] - cy)).fold(f64::INFINITY, f64::min);
+    assert!(off_boss >= 5.0 + r - 0.06, "the cutter stays a radius off the boss: {off_boss}");
+    let to_hole = floor_points.iter().map(|p| cad_geom::det::hypot(p[0] - (cx + 15.0), p[1] - cy)).fold(f64::INFINITY, f64::min);
+    // Round an island the cutter's centre stays 3 + r away; over a hole it comes closer.
+    assert!(to_hole < 3.0 + r - 0.5, "the hole is no island: the floor is cleared over it; closest {to_hole}");
+}
