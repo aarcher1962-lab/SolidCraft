@@ -6,7 +6,7 @@ use solidcraft_engine_machining::tools::use_library_dir;
 #[test]
 fn the_tool_library_starts_with_a_kit_saves_edits_and_refuses_bad_tools() {
     solidcraft_engine_app::install();
-    let dir = std::env::temp_dir().join(format!("camcraft-tools-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("machining-tools-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     use_library_dir(Some(dir.clone()));
     let mut s = Session::default();

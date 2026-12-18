@@ -113,7 +113,7 @@ fn a_setup_posts_grbl_code_in_work_coordinates() {
     let refused = s.execute("machining.post", &json!({"setup": 1})).expect_err("an unsaved design has no folder");
     assert!(refused.to_string().contains("save the design first"), "{refused}");
 
-    let dir = std::env::temp_dir().join(format!("camcraft-post-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("machining-post-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let file = dir.join("plate.nc");
     let posted = s.execute("machining.post", &json!({"setup": 1, "path": file.to_string_lossy(), "text": true})).expect("posted");

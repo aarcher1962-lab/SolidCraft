@@ -1,8 +1,8 @@
-//! CamCraft's machining model and maths, on plain values: no UI, no kernel, no engine.
+//! The machining model and maths, on plain values: no UI, no kernel, no engine.
 //!
 //! - [`project`]: the CAM project (setups now; operations and tools in later bites) and the
-//!   sidecar file it is saved in, next to the design (`<design stem>.camcraft.json`). Keeping it
-//!   out of the design file means SolidCraft's design format never changes for CamCraft.
+//!   sidecar file it is saved in, next to the design (`<design stem>.machining.json`). Keeping it
+//!   out of the design file means SolidCraft's design format never changes for machining.
 //! - [`setup`]: a setup's stock and work origin, placed around the model.
 //! - [`tools`]: the tool library, with starting feeds and speeds.
 //! - [`operation`]: what a setup cuts (a 2D contour so far), each with a copy of its tool.
@@ -20,24 +20,24 @@ pub mod setup;
 pub mod toolpath;
 pub mod tools;
 
-pub use project::{FORMAT, MAX_SIDECAR_BYTES, Project, Setup, sidecar_path};
+pub use project::{FORMAT, MAX_SIDECAR_BYTES, Project, Setup, legacy_sidecar_path, sidecar_path};
 pub use setup::{Bounds, OriginCorner, OriginHeight, Stock, WorkOrigin, to_work};
 pub use operation::{Adaptive, Contour, Direction, Drill, FaceRef, Kind, Operation, Pocket, Side, Tabs};
 pub use profile::{Hole, Profile, Vertex};
 pub use toolpath::{Move, Toolpath};
 pub use tools::{Cutting, Library, Shape, Tool};
 
-/// Why CamCraft refused something. The message is for people; programs match on the variant.
+/// Why a machining command refused something. The message is for people; programs match on the variant.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum MachiningError {
-    /// The sidecar file could not be read as a CamCraft project.
-    #[error("not a CamCraft project: {0}")]
+    /// The sidecar file could not be read as a machining project.
+    #[error("not a machining project: {0}")]
     BadProject(String),
-    /// The sidecar was written by a newer CamCraft.
-    #[error("this CamCraft project is format {found}; this build reads format {FORMAT} and older")]
+    /// The sidecar was written by a newer build.
+    #[error("this machining project is format {found}; this build reads format {FORMAT} and older")]
     NewerFormat { found: u32 },
-    /// The sidecar is larger than any project CamCraft writes.
-    #[error("the CamCraft project file is {bytes} bytes, over the {MAX_SIDECAR_BYTES}-byte limit")]
+    /// The sidecar is larger than any project this build writes.
+    #[error("the machining project file is {bytes} bytes, over the {MAX_SIDECAR_BYTES}-byte limit")]
     TooLarge { bytes: usize },
     /// A value was out of range or did not make sense.
     #[error("{0}")]

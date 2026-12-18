@@ -1,6 +1,6 @@
-//! CamCraft (fork-only): the CAM workspace's ribbon tab, its card and its viewport overlay.
+//! Machining (fork-only): the CAM workspace's ribbon tab, its card and its viewport overlay.
 //!
-//! The card lists the design's CamCraft project and edits the chosen setup's stock and work
+//! The card lists the design's machining project and edits the chosen setup's stock and work
 //! origin through `machining.*` commands; the engine keeps the project and its sidecar file
 //! (`crates/engine-machining`). While the card is open the viewport shows the setup's stock box
 //! and its work zero. Upstream files only name this module, its state field, the tab, the
@@ -15,18 +15,18 @@ use crate::{SolveApp, ui_kit};
 mod tools;
 
 /// The ribbon tab's registry name.
-pub const TAB: &str = "CAMCRAFT";
+pub const TAB: &str = "MACHINING";
 
-/// The ribbon tab's label, the same in every language: a product name.
-pub const TAB_LABEL: &str = "CamCraft";
+/// The ribbon tab's label, the same in every language (fork text is English only).
+pub const TAB_LABEL: &str = "Machining";
 
-/// Commands that open the CamCraft card when started from the ribbon (a program gets data).
+/// Commands that open the Machining card when started from the ribbon (a program gets data).
 pub const OPENS_CARD: &[&str] = &["machining.project", "machining.tools.list"];
 
 /// Fork-only messages kept in English alone: the translation checks skip them (other languages
-/// fall back to English). CamCraft's own keys, and the fork's compact ribbon labels.
-const ENGLISH_ONLY_PREFIXES: &[&str] = &["cmd.machining.", "help.machining.", "ui.camcraft."];
-const ENGLISH_ONLY_KEYS: &[&str] = &["CAMCRAFT", "CamCraft", "McMaster", "Setup"];
+/// fall back to English). Machining's own keys, and the fork's compact ribbon labels.
+const ENGLISH_ONLY_PREFIXES: &[&str] = &["cmd.machining.", "help.machining.", "ui.machining."];
+const ENGLISH_ONLY_KEYS: &[&str] = &["MACHINING", "Machining", "McMaster", "Setup"];
 
 /// Whether `key` is a fork-only message that has no translations by design.
 pub fn english_only(key: &str) -> bool {
@@ -41,7 +41,7 @@ const HEIGHTS: [OriginHeight; 2] = [OriginHeight::StockTop, OriginHeight::StockB
 
 /// The card's state, kept on the app.
 #[derive(Default)]
-pub struct CamCraft {
+pub struct Machining {
     /// The card is showing.
     open: bool,
     /// The last project report, refreshed after each command and when the design changes.
@@ -52,6 +52,8 @@ pub struct CamCraft {
     error: Option<String>,
     /// The setup the card edits.
     selected: Option<u32>,
+    /// A setup name being typed, not yet sent: the setup and the name.
+    setup_name: Option<(u32, String)>,
     /// A stock being dragged, not yet sent: the setup and its stock.
     draft: Option<(u32, Stock)>,
     /// The tool library card.
@@ -78,7 +80,7 @@ struct PathView {
     summary: Result<(u64, f64, f64), String>,
 }
 
-impl CamCraft {
+impl Machining {
     /// The card is showing.
     pub fn is_open(&self) -> bool {
         self.open
@@ -102,13 +104,13 @@ struct SetupView {
     operations: Vec<Operation>,
 }
 
-/// A ribbon command for CamCraft: runs it and opens the card on the result.
+/// A ribbon command for Machining: runs it and opens the card on the result.
 pub(crate) fn start(app: &mut SolveApp, id: &str) {
     if id == "machining.tools.list" {
         tools::start(app);
         return;
     }
-    app.camcraft.open = true;
+    app.machining.open = true;
     run(app, id, &json!({}));
 }
 
@@ -116,22 +118,22 @@ pub(crate) fn start(app: &mut SolveApp, id: &str) {
 fn run(app: &mut SolveApp, id: &str, params: &Value) {
     match app.session.execute(id, params) {
         Ok(reply) => {
-            app.camcraft.error = None;
+            app.machining.error = None;
             if let Some(setup) = reply.get("setup").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) {
-                app.camcraft.selected = Some(setup);
+                app.machining.selected = Some(setup);
             }
             if let Some(op) = reply.get("operation").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) {
-                app.camcraft.operation = Some(op);
+                app.machining.operation = Some(op);
             }
-            app.camcraft.path = None;
-            app.camcraft.posted = None;
-            app.camcraft.report = Some(reply.get("project").cloned().unwrap_or(reply));
-            app.camcraft.reported_for = Some((app.session.uid, app.session.revision));
+            app.machining.path = None;
+            app.machining.posted = None;
+            app.machining.report = Some(reply.get("project").cloned().unwrap_or(reply));
+            app.machining.reported_for = Some((app.session.uid, app.session.revision));
         }
         Err(e) => {
             let text = plain_error(&e);
             app.set_status(text.clone(), true);
-            app.camcraft.error = Some(text);
+            app.machining.error = Some(text);
             refresh(app);
         }
     }
@@ -145,20 +147,20 @@ fn post(app: &mut SolveApp, setup: u32) {
             let lines = reply.get("lines").and_then(Value::as_u64).unwrap_or(0);
             let minutes = reply.get("minutes").and_then(Value::as_f64).unwrap_or(0.0);
             let changes = reply.get("tool_changes").and_then(Value::as_u64).unwrap_or(0);
-            let mut text = tr!(app, "ui.camcraft.posted", file = file, lines = &lines.to_string(), minutes = &format!("{minutes:.1}")).to_string();
+            let mut text = tr!(app, "ui.machining.posted", file = file, lines = &lines.to_string(), minutes = &format!("{minutes:.1}")).to_string();
             if changes > 0 {
                 text.push(' ');
-                text.push_str(&tr!(app, "ui.camcraft.posted_changes", count = &changes.to_string()));
+                text.push_str(&tr!(app, "ui.machining.posted_changes", count = &changes.to_string()));
             }
             app.set_status(text.clone(), false);
-            app.camcraft.error = None;
-            app.camcraft.posted = Some(text);
+            app.machining.error = None;
+            app.machining.posted = Some(text);
         }
         Err(e) => {
             let text = plain_error(&e);
             app.set_status(text.clone(), true);
-            app.camcraft.error = Some(text);
-            app.camcraft.posted = None;
+            app.machining.error = Some(text);
+            app.machining.posted = None;
         }
     }
 }
@@ -171,18 +173,18 @@ fn plain_error(e: &solidcraft_engine::EngineError) -> String {
     }
 }
 
-/// The CamCraft project saves with the design: edits are written straight away once the design
+/// The machining project saves with the design: edits are written straight away once the design
 /// has a file, so only the design's first save (or a Save As to a new file) is left to catch here.
-/// Only a project this session has used is written, so a design that never opened CamCraft gets
+/// Only a project this session has used is written, so a design that never opened Machining gets
 /// no project file beside it.
 fn save_with_design(app: &mut SolveApp) {
     let now = (app.session.uid, app.session.path.clone());
-    if app.camcraft.seen_file.as_ref() == Some(&now) {
+    if app.machining.seen_file.as_ref() == Some(&now) {
         return;
     }
-    let before = app.camcraft.seen_file.replace(now.clone());
+    let before = app.machining.seen_file.replace(now.clone());
     let same_design = before.is_some_and(|(uid, _)| uid == now.0);
-    let used = app.camcraft.reported_for.is_some_and(|(uid, _)| uid == now.0);
+    let used = app.machining.reported_for.is_some_and(|(uid, _)| uid == now.0);
     if same_design && used && now.1.is_some() {
         run(app, "machining.save", &json!({}));
     }
@@ -191,9 +193,9 @@ fn save_with_design(app: &mut SolveApp) {
 /// Reads the project again (after a refusal, or when the design changed).
 fn refresh(app: &mut SolveApp) {
     if let Ok(reply) = app.session.execute("machining.project", &json!({})) {
-        app.camcraft.report = Some(reply);
+        app.machining.report = Some(reply);
     }
-    app.camcraft.reported_for = Some((app.session.uid, app.session.revision));
+    app.machining.reported_for = Some((app.session.uid, app.session.revision));
 }
 
 /// The setups in a report; a setup the card can't read is left out.
@@ -213,7 +215,7 @@ fn setup_names(report: &Value) -> Vec<String> {
 
 /// The setup the card edits: the chosen one, else the first.
 fn chosen(app: &SolveApp, all: &[SetupView]) -> Option<SetupView> {
-    let selected = app.camcraft.selected;
+    let selected = app.machining.selected;
     all.iter().find(|s| Some(s.id) == selected).or_else(|| all.first()).cloned()
 }
 
@@ -234,65 +236,82 @@ fn mm(v: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// Draws the CamCraft card while it is open.
+/// Draws the Machining card while it is open.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     save_with_design(app);
     tools::show(app, ctx);
-    if !app.camcraft.open {
+    if !app.machining.open {
         return;
     }
-    if app.camcraft.reported_for != Some((app.session.uid, app.session.revision)) {
+    if app.machining.reported_for != Some((app.session.uid, app.session.revision)) {
         refresh(app);
     }
-    let report = app.camcraft.report.clone().unwrap_or(Value::Null);
+    let report = app.machining.report.clone().unwrap_or(Value::Null);
     let all = setups(&report);
     let setup = chosen(app, &all);
     let sidecar = report.get("sidecar").and_then(Value::as_str).map(str::to_string);
     let saved = report.get("saved").and_then(Value::as_bool).unwrap_or(true);
     let kept = match (&sidecar, saved) {
-        (Some(path), true) => tr!(app, "ui.camcraft.kept_in", file = path).to_string(),
-        (Some(path), false) => tr!(app, "ui.camcraft.not_written", file = path).to_string(),
-        (None, _) => tr!(app, "ui.camcraft.save_design_first").to_string(),
+        (Some(path), true) => tr!(app, "ui.machining.kept_in", file = path).to_string(),
+        (Some(path), false) => tr!(app, "ui.machining.not_written", file = path).to_string(),
+        (None, _) => tr!(app, "ui.machining.save_design_first").to_string(),
     };
     let text = Texts::new(app);
     // The chosen setup's size and zero, worded with their values.
     let stock_line = setup.as_ref().and_then(|s| s.stock_box).map(|b| {
         let [x, y, z] = b.size();
-        tr!(app, "ui.camcraft.stock_size", x = &mm(x), y = &mm(y), z = &mm(z)).to_string()
+        tr!(app, "ui.machining.stock_size", x = &mm(x), y = &mm(y), z = &mm(z)).to_string()
     });
     let origin_line = setup
         .as_ref()
         .and_then(|s| s.origin_point)
-        .map(|[x, y, z]| tr!(app, "ui.camcraft.origin_at", x = &mm(x), y = &mm(y), z = &mm(z)).to_string());
+        .map(|[x, y, z]| tr!(app, "ui.machining.origin_at", x = &mm(x), y = &mm(y), z = &mm(z)).to_string());
     let lines = (stock_line, origin_line);
     let op = setup.as_ref().and_then(|s| chosen_operation(app, s));
     let library = if setup.is_some() { tools::library(app) } else { Vec::new() };
     if let Some(op) = &op {
         ensure_path(app, op.id);
     }
-    let summary = app.camcraft.path.as_ref().map(|p| match &p.summary {
-        Ok((passes, cut, minutes)) => Ok(tr!(app, "ui.camcraft.path_summary", passes = &passes.to_string(), length = &mm(*cut), minutes = &format!("{minutes:.1}")).to_string()),
+    let summary = app.machining.path.as_ref().map(|p| match &p.summary {
+        Ok((passes, cut, minutes)) => Ok(tr!(app, "ui.machining.path_summary", passes = &passes.to_string(), length = &mm(*cut), minutes = &format!("{minutes:.1}")).to_string()),
         Err(e) => Err(e.clone()),
     });
-    let op_draft = app.camcraft.op_draft;
-    let posted = app.camcraft.posted.clone();
+    let op_draft = app.machining.op_draft;
+    let posted = app.machining.posted.clone();
     let mut new_op_draft = op_draft;
-    let error = app.camcraft.error.clone();
-    let draft = app.camcraft.draft;
+    let error = app.machining.error.clone();
+    let draft = app.machining.draft;
     let mut actions: Vec<Action> = Vec::new();
     let mut new_draft = draft;
-    let closed = ui_kit::Window::new(egui::Id::unique("sc_camcraft"), "list", TAB_LABEL).show_body(ctx, |ui| {
-        ui_kit::text(ui, &text.setups, ui_kit::Text::Heading("camcraft_setups"));
+    // The name field shows what is being typed, else the setup's own name (Setup N to start).
+    let mut name_edit = app
+        .machining
+        .setup_name
+        .clone()
+        .filter(|(id, _)| setup.as_ref().is_some_and(|s| s.id == *id))
+        .map(|(_, n)| n)
+        .or_else(|| setup.as_ref().map(|s| s.name.clone()))
+        .unwrap_or_default();
+    let mut name_typed = false;
+    let closed = ui_kit::Window::new(egui::Id::unique("sc_machining"), "list", TAB_LABEL).show_body(ctx, |ui| {
+        ui_kit::text(ui, &text.setups, ui_kit::Text::Heading("machining_setups"));
         if all.is_empty() {
-            ui_kit::text(ui, &text.no_setups, ui_kit::Text::Note("camcraft_no_setups"));
+            ui_kit::text(ui, &text.no_setups, ui_kit::Text::Note("machining_no_setups"));
         }
         if let Some(setup) = &setup {
             let names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
             let mut index = all.iter().position(|s| s.id == setup.id).unwrap_or(0);
-            if ui_kit::choice_row(ui, &text.setup, "camcraft_setup", &mut index, &names).changed()
+            if ui_kit::choice_row(ui, &text.setup, "machining_setup", &mut index, &names).changed()
                 && let Some(s) = all.get(index)
             {
                 actions.push(Action::Select(s.id));
+            }
+            // Enter or leaving the field renames the setup; a blank name is refused and reverts.
+            let (enter, field) =
+                ui_kit::row(ui, &text.setup_name, |ui| ui_kit::text_field_reserving(ui, &mut name_edit, &setup.name, 0.0));
+            name_typed = field.changed();
+            if (enter || field.lost_focus()) && name_edit.trim() != setup.name {
+                actions.push(Action::Run("machining.setup.edit", json!({"setup": setup.id, "name": name_edit})));
             }
         }
         ui.horizontal(|ui| {
@@ -313,35 +332,41 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             operation_fields(ui, &text, &view, &mut new_op_draft, &mut actions);
         }
         if let Some(error) = &error {
-            ui_kit::text(ui, error, ui_kit::Text::Error("camcraft_error"));
+            ui_kit::text(ui, error, ui_kit::Text::Error("machining_error"));
         }
-        ui_kit::text(ui, &kept, ui_kit::Text::Note("camcraft_kept"));
+        ui_kit::text(ui, &kept, ui_kit::Text::Note("machining_kept"));
     });
-    app.camcraft.draft = new_draft;
-    app.camcraft.op_draft = new_op_draft;
+    app.machining.draft = new_draft;
+    app.machining.op_draft = new_op_draft;
+    if name_typed && let Some(setup) = &setup {
+        app.machining.setup_name = Some((setup.id, name_edit));
+    }
     for action in actions {
         match action {
             Action::Select(id) => {
-                app.camcraft.selected = Some(id);
-                app.camcraft.draft = None;
+                app.machining.selected = Some(id);
+                app.machining.draft = None;
+                app.machining.setup_name = None;
             }
             Action::SelectOperation(id) => {
-                app.camcraft.operation = Some(id);
-                app.camcraft.op_draft = None;
+                app.machining.operation = Some(id);
+                app.machining.op_draft = None;
             }
             Action::Run(id, params) => {
-                app.camcraft.draft = None;
-                app.camcraft.op_draft = None;
+                app.machining.draft = None;
+                app.machining.setup_name = None;
+                app.machining.op_draft = None;
                 run(app, id, &params);
             }
-            Action::Refuse(text) => app.camcraft.error = Some(text),
+            Action::Refuse(text) => app.machining.error = Some(text),
             Action::Post(setup) => post(app, setup),
         }
     }
     if closed {
-        app.camcraft.open = false;
-        app.camcraft.draft = None;
-        app.camcraft.op_draft = None;
+        app.machining.open = false;
+        app.machining.draft = None;
+        app.machining.setup_name = None;
+        app.machining.op_draft = None;
     }
 }
 
@@ -349,6 +374,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 struct Texts {
     setups: String,
     setup: String,
+    setup_name: String,
     no_setups: String,
     new_setup: String,
     remove_setup: String,
@@ -399,62 +425,63 @@ struct Texts {
 impl Texts {
     fn new(app: &SolveApp) -> Self {
         Texts {
-            setups: tr!(app, "ui.camcraft.setups").to_string(),
-            setup: tr!(app, "ui.camcraft.setup").to_string(),
-            no_setups: tr!(app, "ui.camcraft.no_setups").to_string(),
+            setups: tr!(app, "ui.machining.setups").to_string(),
+            setup: tr!(app, "ui.machining.setup").to_string(),
+            setup_name: tr!(app, "ui.machining.setup_name").to_string(),
+            no_setups: tr!(app, "ui.machining.no_setups").to_string(),
             new_setup: tr!(app, "cmd.machining.setup.add").to_string(),
             remove_setup: tr!(app, "cmd.machining.setup.remove").to_string(),
-            operations: tr!(app, "ui.camcraft.operations").to_string(),
-            no_operations: tr!(app, "ui.camcraft.no_operations").to_string(),
-            stock: tr!(app, "ui.camcraft.stock").to_string(),
-            stock_mode: tr!(app, "ui.camcraft.stock_mode").to_string(),
-            from_model: tr!(app, "ui.camcraft.from_model").to_string(),
-            fixed: tr!(app, "ui.camcraft.fixed_size").to_string(),
-            side: tr!(app, "ui.camcraft.side_margin").to_string(),
-            top: tr!(app, "ui.camcraft.top_margin").to_string(),
-            bottom: tr!(app, "ui.camcraft.bottom_margin").to_string(),
-            size_x: tr!(app, "ui.camcraft.size_x").to_string(),
-            size_y: tr!(app, "ui.camcraft.size_y").to_string(),
-            size_z: tr!(app, "ui.camcraft.size_z").to_string(),
-            origin: tr!(app, "ui.camcraft.work_origin").to_string(),
-            corner: tr!(app, "ui.camcraft.origin_corner").to_string(),
+            operations: tr!(app, "ui.machining.operations").to_string(),
+            no_operations: tr!(app, "ui.machining.no_operations").to_string(),
+            stock: tr!(app, "ui.machining.stock").to_string(),
+            stock_mode: tr!(app, "ui.machining.stock_mode").to_string(),
+            from_model: tr!(app, "ui.machining.from_model").to_string(),
+            fixed: tr!(app, "ui.machining.fixed_size").to_string(),
+            side: tr!(app, "ui.machining.side_margin").to_string(),
+            top: tr!(app, "ui.machining.top_margin").to_string(),
+            bottom: tr!(app, "ui.machining.bottom_margin").to_string(),
+            size_x: tr!(app, "ui.machining.size_x").to_string(),
+            size_y: tr!(app, "ui.machining.size_y").to_string(),
+            size_z: tr!(app, "ui.machining.size_z").to_string(),
+            origin: tr!(app, "ui.machining.work_origin").to_string(),
+            corner: tr!(app, "ui.machining.origin_corner").to_string(),
             corners: [
-                tr!(app, "ui.camcraft.front_left").to_string(),
-                tr!(app, "ui.camcraft.front_right").to_string(),
-                tr!(app, "ui.camcraft.back_left").to_string(),
-                tr!(app, "ui.camcraft.back_right").to_string(),
-                tr!(app, "ui.camcraft.centre").to_string(),
+                tr!(app, "ui.machining.front_left").to_string(),
+                tr!(app, "ui.machining.front_right").to_string(),
+                tr!(app, "ui.machining.back_left").to_string(),
+                tr!(app, "ui.machining.back_right").to_string(),
+                tr!(app, "ui.machining.centre").to_string(),
             ],
-            height: tr!(app, "ui.camcraft.origin_height").to_string(),
-            heights: [tr!(app, "ui.camcraft.stock_top").to_string(), tr!(app, "ui.camcraft.stock_bottom").to_string()],
-            operation: tr!(app, "ui.camcraft.operation").to_string(),
-            new_contour: tr!(app, "ui.camcraft.new_contour").to_string(),
-            new_pocket: tr!(app, "ui.camcraft.new_pocket").to_string(),
-            new_drill: tr!(app, "ui.camcraft.new_drill").to_string(),
-            new_adaptive: tr!(app, "ui.camcraft.new_adaptive").to_string(),
-            load: tr!(app, "ui.camcraft.load").to_string(),
-            level_depth: tr!(app, "ui.camcraft.level_depth").to_string(),
-            automatic: tr!(app, "ui.camcraft.automatic_note").to_string(),
-            peck: tr!(app, "ui.camcraft.peck").to_string(),
-            holes: tr!(app, "ui.camcraft.holes", count = "{count}").to_string(),
+            height: tr!(app, "ui.machining.origin_height").to_string(),
+            heights: [tr!(app, "ui.machining.stock_top").to_string(), tr!(app, "ui.machining.stock_bottom").to_string()],
+            operation: tr!(app, "ui.machining.operation").to_string(),
+            new_contour: tr!(app, "ui.machining.new_contour").to_string(),
+            new_pocket: tr!(app, "ui.machining.new_pocket").to_string(),
+            new_drill: tr!(app, "ui.machining.new_drill").to_string(),
+            new_adaptive: tr!(app, "ui.machining.new_adaptive").to_string(),
+            load: tr!(app, "ui.machining.load").to_string(),
+            level_depth: tr!(app, "ui.machining.level_depth").to_string(),
+            automatic: tr!(app, "ui.machining.automatic_note").to_string(),
+            peck: tr!(app, "ui.machining.peck").to_string(),
+            holes: tr!(app, "ui.machining.holes", count = "{count}").to_string(),
             remove_operation: tr!(app, "cmd.machining.operation.remove").to_string(),
-            tool: tr!(app, "ui.camcraft.tool").to_string(),
-            no_tools: tr!(app, "ui.camcraft.library_empty").to_string(),
-            pick_face: tr!(app, "ui.camcraft.pick_face").to_string(),
-            cut_side: tr!(app, "ui.camcraft.cut_side").to_string(),
+            tool: tr!(app, "ui.machining.tool").to_string(),
+            no_tools: tr!(app, "ui.machining.library_empty").to_string(),
+            pick_face: tr!(app, "ui.machining.pick_face").to_string(),
+            cut_side: tr!(app, "ui.machining.cut_side").to_string(),
             sides: [
-                tr!(app, "ui.camcraft.outside").to_string(),
-                tr!(app, "ui.camcraft.inside").to_string(),
-                tr!(app, "ui.camcraft.on_line").to_string(),
+                tr!(app, "ui.machining.outside").to_string(),
+                tr!(app, "ui.machining.inside").to_string(),
+                tr!(app, "ui.machining.on_line").to_string(),
             ],
-            direction: tr!(app, "ui.camcraft.direction").to_string(),
-            directions: [tr!(app, "ui.camcraft.climb").to_string(), tr!(app, "ui.camcraft.conventional").to_string()],
-            bottom_offset: tr!(app, "ui.camcraft.bottom_offset").to_string(),
-            stock_to_leave: tr!(app, "ui.camcraft.stock_to_leave").to_string(),
-            clearance: tr!(app, "ui.camcraft.clearance").to_string(),
-            tabs: tr!(app, "ui.camcraft.tabs").to_string(),
-            tab_width: tr!(app, "ui.camcraft.tab_width").to_string(),
-            tab_height: tr!(app, "ui.camcraft.tab_height").to_string(),
+            direction: tr!(app, "ui.machining.direction").to_string(),
+            directions: [tr!(app, "ui.machining.climb").to_string(), tr!(app, "ui.machining.conventional").to_string()],
+            bottom_offset: tr!(app, "ui.machining.bottom_offset").to_string(),
+            stock_to_leave: tr!(app, "ui.machining.stock_to_leave").to_string(),
+            clearance: tr!(app, "ui.machining.clearance").to_string(),
+            tabs: tr!(app, "ui.machining.tabs").to_string(),
+            tab_width: tr!(app, "ui.machining.tab_width").to_string(),
+            tab_height: tr!(app, "ui.machining.tab_height").to_string(),
             post: tr!(app, "cmd.machining.post").to_string(),
         }
     }
@@ -479,10 +506,10 @@ fn setup_fields(
     actions: &mut Vec<Action>,
 ) {
     let mut stock = draft.filter(|(id, _)| *id == setup.id).map_or(setup.stock, |(_, s)| s);
-    ui_kit::text(ui, &text.stock, ui_kit::Text::Heading("camcraft_stock"));
+    ui_kit::text(ui, &text.stock, ui_kit::Text::Heading("machining_stock"));
     let modes = [text.from_model.as_str(), text.fixed.as_str()];
     let mut mode = usize::from(matches!(stock, Stock::Fixed { .. }));
-    if ui_kit::choice_row(ui, &text.stock_mode, "camcraft_stock_mode", &mut mode, &modes).changed() {
+    if ui_kit::choice_row(ui, &text.stock_mode, "machining_stock_mode", &mut mode, &modes).changed() {
         // A fixed block starts at the size the stock has now, so nothing jumps.
         let next = match (mode, setup.stock_box) {
             (1, Some(b)) => {
@@ -521,26 +548,26 @@ fn setup_fields(
         actions.push(Action::Run("machining.setup.edit", json!({"setup": setup.id, "stock": stock})));
     }
     if let Some(line) = stock_line {
-        ui_kit::text(ui, line, ui_kit::Text::Note("camcraft_stock_size"));
+        ui_kit::text(ui, line, ui_kit::Text::Note("machining_stock_size"));
     }
     if let Some(problem) = &setup.problem {
-        ui_kit::text(ui, problem, ui_kit::Text::Error("camcraft_stock_problem"));
+        ui_kit::text(ui, problem, ui_kit::Text::Error("machining_stock_problem"));
     }
 
-    ui_kit::text(ui, &text.origin, ui_kit::Text::Heading("camcraft_origin"));
+    ui_kit::text(ui, &text.origin, ui_kit::Text::Heading("machining_origin"));
     let corners: Vec<&str> = text.corners.iter().map(String::as_str).collect();
     let mut corner = CORNERS.iter().position(|c| *c == setup.origin.corner).unwrap_or(0);
     let heights: Vec<&str> = text.heights.iter().map(String::as_str).collect();
     let mut height = HEIGHTS.iter().position(|h| *h == setup.origin.height).unwrap_or(0);
-    let corner_changed = ui_kit::choice_row(ui, &text.corner, "camcraft_origin_corner", &mut corner, &corners).changed();
-    let height_changed = ui_kit::choice_row(ui, &text.height, "camcraft_origin_height", &mut height, &heights).changed();
+    let corner_changed = ui_kit::choice_row(ui, &text.corner, "machining_origin_corner", &mut corner, &corners).changed();
+    let height_changed = ui_kit::choice_row(ui, &text.height, "machining_origin_height", &mut height, &heights).changed();
     if corner_changed || height_changed {
         let origin =
             WorkOrigin { corner: CORNERS.get(corner).copied().unwrap_or_default(), height: HEIGHTS.get(height).copied().unwrap_or_default() };
         actions.push(Action::Run("machining.setup.edit", json!({"setup": setup.id, "origin": origin})));
     }
     if let Some(line) = origin_line {
-        ui_kit::text(ui, line, ui_kit::Text::Note("camcraft_origin_at"));
+        ui_kit::text(ui, line, ui_kit::Text::Note("machining_origin_at"));
     }
 }
 
@@ -550,21 +577,21 @@ const DIRECTIONS: [Direction; 2] = [Direction::Climb, Direction::Conventional];
 
 /// The operation the card edits: the chosen one in this setup, else the setup's first.
 fn chosen_operation(app: &SolveApp, setup: &SetupView) -> Option<Operation> {
-    let wanted = app.camcraft.operation;
+    let wanted = app.machining.operation;
     setup.operations.iter().find(|o| Some(o.id) == wanted).or_else(|| setup.operations.first()).cloned()
 }
 
 /// Makes the operation's toolpath again when the operation, the project or the design changed.
 fn ensure_path(app: &mut SolveApp, operation: u32) {
     let key = (operation, app.session.uid, app.session.revision);
-    if app.camcraft.path.as_ref().is_some_and(|p| p.key == key) {
+    if app.machining.path.as_ref().is_some_and(|p| p.key == key) {
         return;
     }
     let view = match app.session.execute("machining.toolpath", &json!({"operation": operation})) {
         Ok(reply) => read_path(key, &reply),
         Err(e) => PathView { key, strokes: Vec::new(), summary: Err(plain_error(&e)) },
     };
-    app.camcraft.path = Some(view);
+    app.machining.path = Some(view);
 }
 
 /// A `machining.toolpath` reply as the card keeps it; a stroke it can't read is left out.
@@ -663,18 +690,18 @@ struct OpsView<'a> {
 /// The setup's operations: the list, the New buttons, and the chosen operation's settings.
 fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: &mut Option<(u32, Numbers)>, actions: &mut Vec<Action>) {
     let setup = view.setup;
-    ui_kit::text(ui, &text.operations, ui_kit::Text::Heading("camcraft_operations"));
+    ui_kit::text(ui, &text.operations, ui_kit::Text::Heading("machining_operations"));
     if let Some(op) = view.op {
         let names: Vec<&str> = setup.operations.iter().map(|o| o.name.as_str()).collect();
         let mut index = setup.operations.iter().position(|o| o.id == op.id).unwrap_or(0);
-        if ui_kit::choice_row(ui, &text.operation, "camcraft_operation", &mut index, &names).changed()
+        if ui_kit::choice_row(ui, &text.operation, "machining_operation", &mut index, &names).changed()
             && let Some(o) = setup.operations.get(index)
         {
             actions.push(Action::SelectOperation(o.id));
         }
     } else {
-        ui_kit::text(ui, &text.no_operations, ui_kit::Text::Note("camcraft_no_operations"));
-        ui_kit::text(ui, &text.pick_face, ui_kit::Text::Note("camcraft_pick_face"));
+        ui_kit::text(ui, &text.no_operations, ui_kit::Text::Note("machining_no_operations"));
+        ui_kit::text(ui, &text.pick_face, ui_kit::Text::Note("machining_pick_face"));
     }
     ui.horizontal(|ui| {
         // A new operation cuts with the chosen operation's tool, else the library's first.
@@ -713,24 +740,24 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
         index = Some(names.len() - 1);
     }
     let mut index = index.unwrap_or(0);
-    if ui_kit::choice_row(ui, &text.tool, "camcraft_op_tool", &mut index, &names).changed()
+    if ui_kit::choice_row(ui, &text.tool, "machining_op_tool", &mut index, &names).changed()
         && let Some((id, _)) = view.library.get(index)
     {
         actions.push(edit(json!({"tool": id})));
     }
     if let Kind::Drill(d) = &op.kind {
-        ui_kit::text(ui, &text.holes.replace("{count}", &d.faces.len().to_string()), ui_kit::Text::Note("camcraft_holes"));
+        ui_kit::text(ui, &text.holes.replace("{count}", &d.faces.len().to_string()), ui_kit::Text::Note("machining_holes"));
     }
     if let Some(saved_side) = saved_side {
         let sides: Vec<&str> = text.sides.iter().map(String::as_str).collect();
         let mut side = SIDES.iter().position(|s| *s == saved_side).unwrap_or(0);
-        if ui_kit::choice_row(ui, &text.cut_side, "camcraft_op_side", &mut side, &sides).changed() {
+        if ui_kit::choice_row(ui, &text.cut_side, "machining_op_side", &mut side, &sides).changed() {
             actions.push(edit(json!({"side": SIDES.get(side).copied().unwrap_or_default()})));
         }
     }
     let directions: Vec<&str> = text.directions.iter().map(String::as_str).collect();
     let mut direction = DIRECTIONS.iter().position(|d| *d == saved_direction).unwrap_or(0);
-    if ui_kit::choice_row(ui, &text.direction, "camcraft_op_direction", &mut direction, &directions).changed() {
+    if ui_kit::choice_row(ui, &text.direction, "machining_op_direction", &mut direction, &directions).changed() {
         actions.push(edit(json!({"direction": DIRECTIONS.get(direction).copied().unwrap_or_default()})));
     }
 
@@ -750,7 +777,7 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     if let (Some(load), Some(level)) = (&mut c.load, &mut c.level_depth) {
         track(length_row(ui, &text.load, load, 0.0..=100.0));
         track(length_row(ui, &text.level_depth, level, 0.0..=500.0));
-        ui_kit::text(ui, &text.automatic, ui_kit::Text::Note("camcraft_automatic"));
+        ui_kit::text(ui, &text.automatic, ui_kit::Text::Note("machining_automatic"));
     }
     track(length_row(ui, &text.clearance, &mut c.clearance, 0.5..=500.0));
     if let Some(tabs) = &mut c.tabs {
@@ -788,10 +815,10 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     }
     match view.summary {
         Some(Ok(line)) => {
-            ui_kit::text(ui, line, ui_kit::Text::Note("camcraft_path_summary"));
+            ui_kit::text(ui, line, ui_kit::Text::Note("machining_path_summary"));
         }
         Some(Err(why)) => {
-            ui_kit::text(ui, why, ui_kit::Text::Error("camcraft_path_problem"));
+            ui_kit::text(ui, why, ui_kit::Text::Error("machining_path_problem"));
         }
         None => {}
     }
@@ -799,16 +826,16 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
         actions.push(Action::Post(setup.id));
     }
     if let Some(posted) = view.posted {
-        ui_kit::text(ui, posted, ui_kit::Text::Note("camcraft_posted"));
+        ui_kit::text(ui, posted, ui_kit::Text::Note("machining_posted"));
     }
 }
 
 /// While the card is open: the chosen setup's stock box and its work zero's axes.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
-    if !app.camcraft.open {
+    if !app.machining.open {
         return;
     }
-    let Some(report) = &app.camcraft.report else {
+    let Some(report) = &app.machining.report else {
         return;
     };
     let all = setups(report);
@@ -819,7 +846,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
         return;
     };
     let t = solidcraft_theme::Tokens::get();
-    if let Some(path) = &app.camcraft.path {
+    if let Some(path) = &app.machining.path {
         // Cuts in the sketch colour (the stock box is the accent), rapids thin and dim.
         let cut = egui::Stroke::new(1.5, t.sketch_accent);
         let rapid = egui::Stroke::new(1.0, t.text_dim);

@@ -1,6 +1,6 @@
 [package]
 name = "solidcraft-feature-machining"
-description = "CamCraft machining: the CAM project model, its sidecar file and the toolpath maths (fork-only)"
+description = "Fork-only machining: the CAM project model, its sidecar file and the toolpath maths"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

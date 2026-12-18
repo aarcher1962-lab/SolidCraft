@@ -24,7 +24,7 @@ pub const MAX_SETUPS: usize = 256;
 /// Longest setup name, in characters.
 pub const MAX_NAME_CHARS: usize = 120;
 
-/// One CamCraft project: everything machined from one design.
+/// One machining project: everything machined from one design.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
@@ -240,9 +240,19 @@ fn clean_name(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).take(MAX_NAME_CHARS).collect::<String>().trim().to_string()
 }
 
-/// Where a design's CamCraft project is kept: beside it, named after it.
-/// `parts/bracket.solidcraft` → `parts/bracket.camcraft.json`.
+/// Where a design's machining project is kept: beside it, named after it.
+/// `parts/bracket.solidcraft` → `parts/bracket.machining.json`.
 pub fn sidecar_path(design: &Path) -> Option<PathBuf> {
+    let stem = design.file_stem()?.to_str()?;
+    if stem.is_empty() {
+        return None;
+    }
+    Some(design.with_file_name(format!("{stem}.machining.json")))
+}
+
+/// The name a design's project was kept under before the workspace was called Machining
+/// (`bracket.camcraft.json`). It is still read when the new file is missing, never written.
+pub fn legacy_sidecar_path(design: &Path) -> Option<PathBuf> {
     let stem = design.file_stem()?.to_str()?;
     if stem.is_empty() {
         return None;
@@ -372,8 +382,9 @@ mod tests {
 
     #[test]
     fn sidecar_sits_beside_the_design() {
-        assert_eq!(sidecar_path(Path::new("/w/parts/bracket.solidcraft")), Some(PathBuf::from("/w/parts/bracket.camcraft.json")));
-        assert_eq!(sidecar_path(Path::new("bracket")), Some(PathBuf::from("bracket.camcraft.json")));
+        assert_eq!(sidecar_path(Path::new("/w/parts/bracket.solidcraft")), Some(PathBuf::from("/w/parts/bracket.machining.json")));
+        assert_eq!(sidecar_path(Path::new("bracket")), Some(PathBuf::from("bracket.machining.json")));
+        assert_eq!(legacy_sidecar_path(Path::new("/w/bracket.solidcraft")), Some(PathBuf::from("/w/bracket.camcraft.json")));
         assert_eq!(sidecar_path(Path::new("/")), None);
     }
 }

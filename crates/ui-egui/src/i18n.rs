@@ -1799,7 +1799,7 @@ mod tests {
         for catalog in LOCALES.iter().filter(|c| COMPLETE.contains(&c.id)) {
             let messages: Messages = serde_json::from_str(catalog.source).unwrap();
             let missing: Vec<&str> =
-                english.keys().filter(|id| !messages.contains_key(*id) && !crate::camcraft::english_only(id)).map(String::as_str).collect();
+                english.keys().filter(|id| !messages.contains_key(*id) && !crate::machining::english_only(id)).map(String::as_str).collect();
             assert!(missing.is_empty(), "{} is missing {} English message(s): {}", catalog.id, missing.len(), missing.join(", "));
         }
     }

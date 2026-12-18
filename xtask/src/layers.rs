@@ -69,7 +69,7 @@ pub const TABLE: &[(&str, Class)] = &[
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
     ("feature-cam", Class::Layer(1)),
-    // CamCraft (fork-only): the CAM project and toolpath maths on plain values
+    // Machining (fork-only): the CAM project and toolpath maths on plain values
     ("feature-machining", Class::Layer(1)),
     // Forms: editable subdivision cages, their fitting, Match and pipes, on geom alone (its kernel
     // services through geom), so the kernel adapter's tests can build Form cages
@@ -212,7 +212,7 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["engine", "engine-machining", "engine-app"],
     // the engine's integration tests install every family first (dev only: cargo refuses a normal cycle)
     &["engine-app", "engine"],
-    // CamCraft's command tests install every family first (dev only)
+    // Machining's command tests install every family first (dev only)
     &["engine-app", "engine-machining"],
 ];
 

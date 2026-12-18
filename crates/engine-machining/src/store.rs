@@ -1,4 +1,4 @@
-//! Each open design's CamCraft project, keyed by its session, and its sidecar file.
+//! Each open design's machining project, keyed by its session, and its sidecar file.
 //!
 //! A sidecar that exists but cannot be read is never overwritten: every command on that design
 //! is refused with the reason until the file is fixed or moved away.
@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use solidcraft_engine::params::bad;
 use solidcraft_engine::{Result, Session};
-use solidcraft_feature_machining::{MAX_SIDECAR_BYTES, Project, sidecar_path};
+use solidcraft_feature_machining::{MAX_SIDECAR_BYTES, Project, legacy_sidecar_path, sidecar_path};
 
 /// One design's project.
 #[derive(Debug, Clone, Default)]
@@ -30,11 +30,18 @@ fn projects() -> &'static Mutex<BTreeMap<u64, Entry>> {
 /// been saved somewhere this project was not yet read from.
 pub fn with<R>(s: &Session, cmd: &str, f: impl FnOnce(&mut Entry) -> Result<R>) -> Result<R> {
     let sidecar = s.path.as_deref().map(Path::new).and_then(sidecar_path);
+    let legacy = s.path.as_deref().map(Path::new).and_then(legacy_sidecar_path);
     let mut all = projects().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let current = all.get(&s.uid).cloned();
     let entry = match (current, sidecar) {
         (Some(entry), sidecar) if entry.sidecar == sidecar => entry,
         (_, Some(sidecar)) if sidecar.exists() => Entry { project: read(&sidecar, cmd)?, sidecar: Some(sidecar), dirty: false },
+        // A project kept under the old name (`.camcraft.json`) is read, and written under the new
+        // name at the next change or save; the old file is left where it is.
+        (None, Some(sidecar)) if legacy.as_ref().is_some_and(|l| l.exists()) => match &legacy {
+            Some(old) => Entry { project: read(old, cmd)?, sidecar: Some(sidecar), dirty: true },
+            None => Entry { project: Project::default(), sidecar: Some(sidecar), dirty: false },
+        },
         // A design saved for the first time (or saved as a new name) takes its project along.
         (Some(entry), sidecar) => Entry { dirty: entry.dirty || sidecar.is_some(), sidecar, ..entry },
         (None, sidecar) => Entry { project: Project::default(), sidecar, dirty: false },
@@ -64,7 +71,7 @@ pub fn edit<R>(s: &Session, cmd: &str, f: impl FnOnce(&mut Project) -> Result<R>
 fn read(path: &Path, cmd: &str) -> Result<Project> {
     let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if len > MAX_SIDECAR_BYTES as u64 {
-        return Err(bad(cmd, format!("{} is too large to be a CamCraft project", path.display())));
+        return Err(bad(cmd, format!("{} is too large to be a machining project", path.display())));
     }
     let text = std::fs::read_to_string(path).map_err(|e| bad(cmd, format!("could not read {}: {e}", path.display())))?;
     Project::from_json(&text).map_err(|e| bad(cmd, format!("{}: {e}", path.display())))

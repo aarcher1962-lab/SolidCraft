@@ -1,4 +1,4 @@
-//! CamCraft's commands (`machining.*`). The CAM project lives beside the design in its sidecar
+//! Machining's commands (`machining.*`). The CAM project lives beside the design in its sidecar
 //! file ([`solidcraft_feature_machining::sidecar_path`]), never in the design, so SolidCraft's
 //! design format and undo history are untouched: these commands change no design data.
 //!
@@ -36,22 +36,22 @@ const TOOLPATH_CONTRACT: TypedContract<ops::ToolpathParams> = TypedContract::new
 const POST_CONTRACT: TypedContract<post::PostParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("machining.project", "CamCraft Project", solidcraft_engine::checked!("machining.project", project))
+    CommandSpec::new("machining.project", "Machining Project", solidcraft_engine::checked!("machining.project", project))
         .icon("list")
         .read_only()
         .noundo()
         .doc_only()
         .contract(&PROJECT_CONTRACT)
         .output(output_schema_for::<ProjectReport>)
-        .params("→ the design's CamCraft project: setups, the sidecar file it is kept in (sidecar?) and whether it is written (saved)"),
-    CommandSpec::new("machining.save", "Save CamCraft Project", solidcraft_engine::checked!("machining.save", save))
+        .params("→ the design's machining project: setups, the sidecar file it is kept in (sidecar?) and whether it is written (saved)"),
+    CommandSpec::new("machining.save", "Save Machining Project", solidcraft_engine::checked!("machining.save", save))
         .icon("save")
         .read_only()
         .noundo()
         .doc_only()
         .contract(&SAVE_CONTRACT)
         .output(output_schema_for::<ProjectReport>)
-        .params("→ writes the CamCraft project beside the design (`<design>.camcraft.json`); refused until the design is saved"),
+        .params("→ writes the machining project beside the design (`<design>.machining.json`); refused until the design is saved"),
     CommandSpec::new("machining.setup.add", "New Setup", solidcraft_engine::checked!("machining.setup.add", setup_add))
         .icon("new")
         .read_only()
@@ -372,7 +372,7 @@ fn save(s: &mut Session, _p: &Value) -> Result<Value> {
     let model = model_bounds(s);
     let r = store::with(s, CMD, |entry| {
         if entry.sidecar.is_none() {
-            return Err(bad(CMD, "save the design first: the CamCraft project is kept beside it"));
+            return Err(bad(CMD, "save the design first: the machining project is kept beside it"));
         }
         store::write(entry, CMD)?;
         Ok(report(entry, model))

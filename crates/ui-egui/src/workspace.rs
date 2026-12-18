@@ -18,8 +18,8 @@ pub fn render_tab(tab: &str) -> bool {
 /// A tab's registry name in normal word casing: "SHEET METAL" → "Sheet Metal".
 pub fn word_cased(name: &str) -> String {
     // A product name keeps its own casing (fork-only).
-    if name == crate::camcraft::TAB {
-        return crate::camcraft::TAB_LABEL.to_string();
+    if name == crate::machining::TAB {
+        return crate::machining::TAB_LABEL.to_string();
     }
     name.split_whitespace()
         .map(|word| {
@@ -401,7 +401,7 @@ pub const TAB_ACCENTS: TabTable = TabTable::new(&[
     tab_style("ANNOTATE", AccentRamp::Main, None),
     tab_style("MANAGE", AccentRamp::Main, None),
     tab_style("VIEW", AccentRamp::Main, None),
-    tab_style(crate::camcraft::TAB, AccentRamp::Main, None),
+    tab_style(crate::machining::TAB, AccentRamp::Main, None),
     tab_style("RENDER", AccentRamp::Render, None),
     tab_style("RENDER APPEARANCE", AccentRamp::Render, None),
     tab_style("RENDER SCENE", AccentRamp::Render, None),
@@ -948,10 +948,10 @@ pub const SECTIONS: &[Section] = &[
             "generator.insert",
         ],
     },
-    // CamCraft (fork-only, crates/ui-egui/src/camcraft): one panel a bite.
-    // One button opens the CamCraft card; New Setup is inside it, and the project saves with the design.
-    Section { tab: crate::camcraft::TAB, panel: "SETUP", promoted: 1, ids: &["machining.project"] },
-    Section { tab: crate::camcraft::TAB, panel: "LIBRARY", promoted: 1, ids: &["machining.tools.list"] },
+    // Machining (fork-only, crates/ui-egui/src/machining): one panel a bite.
+    // One button opens the Machining card; New Setup is inside it, and the project saves with the design.
+    Section { tab: crate::machining::TAB, panel: "SETUP", promoted: 1, ids: &["machining.project"] },
+    Section { tab: crate::machining::TAB, panel: "LIBRARY", promoted: 1, ids: &["machining.tools.list"] },
     Section { tab: "INSERT", panel: "LINKS", promoted: 2, ids: &["component.update_links", "component.break_link"] },
     // Notes (#1631) sit with Measure: both mark up the model where you point, for review.
     Section {
@@ -1332,7 +1332,7 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("timeline.dependents", "Dependents"),
     ("view.apply", "Restore View"),
     ("view.save", "Save View"),
-    // CamCraft (fork-only)
+    // Machining (fork-only)
     ("machining.project", "Setup"),
 ];
 
@@ -1544,7 +1544,7 @@ pub struct SpecialtyTab {
 pub const SPECIALTY_TABS: &[SpecialtyTab] = &[
     SpecialtyTab { tab: "SHEET METAL", icon: "sheet" },
     SpecialtyTab { tab: "WELDMENTS", icon: "frame_member" },
-    SpecialtyTab { tab: crate::camcraft::TAB, icon: "list" },
+    SpecialtyTab { tab: crate::machining::TAB, icon: "list" },
 ];
 
 /// A tab's row in the toolbar menu: the icon of the command that leads the tab (Model › Create ›
@@ -2368,7 +2368,7 @@ mod tests {
             ("ANNOTATE", main, None),
             ("MANAGE", main, None),
             ("VIEW", main, None),
-            (crate::camcraft::TAB, main, None),
+            (crate::machining::TAB, main, None),
             ("RENDER", render, None),
             ("RENDER APPEARANCE", render, None),
             ("RENDER SCENE", render, None),
@@ -2972,7 +2972,7 @@ mod tests {
         let rows: Vec<_> = crate::toolbar_custom::toolbar_items(&h.app).into_iter().filter(|i| i.id == "ui.toolbarTab").collect();
         assert_eq!(
             rows.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
-            ["Model", "Surface", "Assemble", "Insert", "Inspect", "Annotate", "Manage", "View", "Sheet Metal", "Weldments", "CamCraft"]
+            ["Model", "Surface", "Assemble", "Insert", "Inspect", "Annotate", "Manage", "View", "Sheet Metal", "Weldments", "Machining"]
         );
         assert!(rows.iter().all(|i| i.shortcut == "current"), "all existing tabs stay on by default");
         h.step(&json!({"click":{"handle":"ribbon:add_tab"}})).unwrap();

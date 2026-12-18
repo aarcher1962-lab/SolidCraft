@@ -3,7 +3,7 @@ use solidcraft_engine::Session;
 use solidcraft_engine_machining::store;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("camcraft-tests-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("machining-tests-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     dir
@@ -28,7 +28,7 @@ fn saved_design_writes_and_reads_its_sidecar() {
     let mut s = session();
     s.path = Some(design.display().to_string());
     s.execute("machining.setup.add", &json!({"name": "Top"})).expect("adds");
-    let sidecar = dir.join("bracket.camcraft.json");
+    let sidecar = dir.join("bracket.machining.json");
     let text = std::fs::read_to_string(&sidecar).expect("written");
     assert!(text.contains("\"Top\""), "{text}");
 
@@ -43,6 +43,42 @@ fn saved_design_writes_and_reads_its_sidecar() {
 }
 
 #[test]
+fn a_project_under_the_old_camcraft_name_is_read_and_renamed_on_save() {
+    let dir = scratch("legacy");
+    let design = dir.join("bracket.solidcraft");
+    // Written the way a CamCraft build kept it: same contents, old file name.
+    let mut old = session();
+    old.path = Some(design.display().to_string());
+    old.execute("machining.setup.add", &json!({"name": "Back side"})).expect("adds");
+    store::forget(old.uid);
+    std::fs::rename(dir.join("bracket.machining.json"), dir.join("bracket.camcraft.json")).expect("renames");
+
+    let mut s = session();
+    s.path = Some(design.display().to_string());
+    let p = s.execute("machining.project", &json!({})).expect("reads the old file");
+    assert_eq!(p["setups"][0]["name"], "Back side");
+    assert_eq!(p["saved"], false, "not yet under the new name");
+    let saved = s.execute("machining.save", &json!({})).expect("saves");
+    assert_eq!(saved["saved"], true);
+    let text = std::fs::read_to_string(dir.join("bracket.machining.json")).expect("written under the new name");
+    assert!(text.contains("Back side"), "{text}");
+    assert!(dir.join("bracket.camcraft.json").exists(), "the old file is left alone");
+    store::forget(s.uid);
+}
+
+#[test]
+fn setups_are_renamed_and_a_blank_name_is_refused() {
+    let mut s = session();
+    s.execute("machining.setup.add", &json!({})).expect("adds");
+    let renamed = s.execute("machining.setup.edit", &json!({"setup": 1, "name": "  Flip side  "})).expect("renames");
+    assert_eq!(renamed["project"]["setups"][0]["name"], "Flip side");
+    assert!(s.execute("machining.setup.edit", &json!({"setup": 1, "name": "   "})).is_err());
+    let p = s.execute("machining.project", &json!({})).expect("reads");
+    assert_eq!(p["setups"][0]["name"], "Flip side", "a refused rename changes nothing");
+    store::forget(s.uid);
+}
+
+#[test]
 fn first_save_takes_the_project_along() {
     let dir = scratch("first-save");
     let mut s = session();
@@ -51,14 +87,14 @@ fn first_save_takes_the_project_along() {
     let saved = s.execute("machining.save", &json!({})).expect("saves");
     assert_eq!(saved["saved"], true);
     assert_eq!(saved["setups"][0]["name"], "Setup 1");
-    assert!(dir.join("plate.camcraft.json").exists());
+    assert!(dir.join("plate.machining.json").exists());
     store::forget(s.uid);
 }
 
 #[test]
 fn unreadable_sidecar_is_never_overwritten() {
     let dir = scratch("broken");
-    let sidecar = dir.join("part.camcraft.json");
+    let sidecar = dir.join("part.machining.json");
     std::fs::write(&sidecar, "not json").expect("writes");
     let mut s = session();
     s.path = Some(dir.join("part.solidcraft").display().to_string());

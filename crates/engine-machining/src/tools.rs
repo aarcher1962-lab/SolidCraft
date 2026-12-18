@@ -1,6 +1,6 @@
 //! The tool library commands (`machining.tools.*`) and the library file.
 //!
-//! The library is per user, not per design: `CamCraft/tools.json` in SolidCraft's data folder.
+//! The library is per user, not per design: `Machining/tools.json` in SolidCraft's data folder.
 //! Until the first change it is the starter kit and nothing is written. A library file that
 //! exists but can't be read is never overwritten.
 
@@ -40,7 +40,16 @@ pub fn use_library_dir(dir: Option<PathBuf>) {
 /// Where the library file goes.
 fn library_path() -> Option<PathBuf> {
     let dir = dir_override().lock().unwrap_or_else(|p| p.into_inner()).clone();
-    dir.or_else(|| solidcraft_engine::recovery::data_dir().map(|d| d.join("CamCraft"))).map(|d| d.join("tools.json"))
+    dir.or_else(|| solidcraft_engine::recovery::data_dir().map(|d| d.join("Machining"))).map(|d| d.join("tools.json"))
+}
+
+/// Where the library was kept before the workspace was called Machining; never written. Not
+/// used when tests keep the library elsewhere.
+fn legacy_library_path() -> Option<PathBuf> {
+    if dir_override().lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+        return None;
+    }
+    solidcraft_engine::recovery::data_dir().map(|d| d.join("CamCraft").join("tools.json"))
 }
 
 /// Runs `f` on the library, loading it first.
@@ -48,11 +57,15 @@ fn with<R>(cmd: &str, f: impl FnOnce(&mut Loaded) -> Result<R>) -> Result<R> {
     let mut guard = state().lock().unwrap_or_else(|p| p.into_inner());
     if guard.is_none() {
         let path = library_path();
-        let library = match &path {
-            Some(p) if p.exists() => read(p, cmd)?,
-            _ => Library::starter(),
+        // A library kept in the old folder (`CamCraft/tools.json`) is read, and written to the
+        // new one at the next change; the old file is left where it is.
+        let legacy = legacy_library_path().filter(|p| p.exists());
+        let (library, dirty) = match (&path, legacy) {
+            (Some(p), _) if p.exists() => (read(p, cmd)?, false),
+            (Some(_), Some(old)) => (read(&old, cmd)?, true),
+            _ => (Library::starter(), false),
         };
-        *guard = Some(Loaded { library, path, dirty: false });
+        *guard = Some(Loaded { library, path, dirty });
     }
     match guard.as_mut() {
         Some(loaded) => f(loaded),

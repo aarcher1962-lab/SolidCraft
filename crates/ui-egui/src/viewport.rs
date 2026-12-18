@@ -14751,8 +14751,8 @@ fn points_2d(app: &SolveApp, painter: &egui::Painter, proj: &Proj, navigating: b
     }
     // The ring a part Alt-dragged in Assemble mode turns on.
     crate::occurrence_rotate::paint(app, painter, proj);
-    // CamCraft (fork-only): the chosen setup's stock and work zero while its card is open.
-    crate::camcraft::paint(app, painter, proj);
+    // Machining (fork-only): the chosen setup's stock and work zero while its card is open.
+    crate::machining::paint(app, painter, proj);
     let t = Tokens::get();
     // An Origin point whose Browser row is under the pointer: lit like a hovered dot, and drawn
     // for the hover only when it is hidden (#15658).

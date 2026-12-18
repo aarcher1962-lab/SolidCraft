@@ -199,7 +199,7 @@ pub fn grbl(input: &PostInput) -> Result<Program> {
     let origin = input.origin;
     let safe = input.safe_z - origin[2];
     let mut w = Writer { out: Vec::new(), origin, at: None, feed: None };
-    w.line(comment(&format!("CamCraft for GRBL 1.1f: {}", input.title)));
+    w.line(comment(&format!("SolidCraft for GRBL 1.1f: {}", input.title)));
     for note in input.zero_notes {
         w.line(comment(note));
     }
@@ -315,7 +315,7 @@ mod tests {
         let path = contour(&square(), &c, &t, 5.0).expect("path");
         let program = post(&[PostOperation { name: "Contour 1", tool: &t, path: &path }]);
         let text = &program.text;
-        assert!(text.starts_with("(CamCraft for GRBL 1.1f: plate Setup 1)\n"), "{text}");
+        assert!(text.starts_with("(SolidCraft for GRBL 1.1f: plate Setup 1)\n"), "{text}");
         for banned in ["M6", "G81", "G82", "G83", "G41", "G42", "G43", "T1"] {
             assert!(!words_in(text).contains(&banned), "{banned} in\n{text}");
         }

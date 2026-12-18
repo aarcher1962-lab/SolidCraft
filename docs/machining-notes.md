@@ -1,4 +1,4 @@
-# CamCraft notes (fork-only, `arlen` branch)
+# Machining notes (fork-only, `arlen` branch)
 
 A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working notes, not a design doc.
 
@@ -6,8 +6,8 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 - `crates/feature-machining`: the project model and toolpath maths on plain values. No UI, no kernel.
 - `crates/engine-machining/src/geometry.rs`: reads a picked face's exact outline from the kernel.
 - `crates/engine-machining`: the `machining.*` commands and the per-design project store.
-- `crates/ui-egui/src/camcraft/`: the CamCraft ribbon tab's card.
-- `assets/locales/pending/camcraft.json`: every CamCraft string.
+- `crates/ui-egui/src/machining/`: the Machining ribbon tab's card.
+- `assets/locales/pending/machining.json`: every Machining string.
 - Upstream files touched, with a few lines each:
   - `Cargo.toml` and `crates/engine-app` (install the family)
   - `crates/engine/src/cmd/mod.rs` (the `machining` family key)
@@ -17,20 +17,20 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 ## Decisions
 - **Crate names**: `feature-machining` and `engine-machining`, so they can't collide with upstream's planned CamCraft or its `feature-cam` / `engine-cam` (lift cams).
 - **Toolpath maths in `feature-machining`, not `solidcore/`**: this deliberately breaks the upstream layering rule, to keep the fork separate.
-- **Sidecar file, not the design file**: the project is saved as `<design stem>.camcraft.json` beside the design.
+- **Sidecar file, not the design file**: the project is saved as `<design stem>.machining.json` beside the design.
   - SolidCraft's design format and undo are untouched.
   - CAM commands are `read_only` + `noundo` as far as the design is concerned.
   - A sidecar that exists but can't be read is never overwritten. Commands refuse until it is fixed.
   - A sidecar from a newer format is refused, not half-read.
 - **Project store**: kept in memory per session `uid`.
   - Once the design has a path, it is written after every change.
-  - Before the design's first save it lives in memory; the first save (or a Save As) writes it, from the card's frame hook `save_with_design`, but only if this session used CamCraft.
+  - Before the design's first save it lives in memory; the first save (or a Save As) writes it, from the card's frame hook `save_with_design`, but only if this session used Machining.
   - So there is no Save button. `machining.save` stays a command for scripts.
-- **Ribbon**: "CamCraft" is a specialty tab after Weldments, hideable like Sheet Metal. Its label is the same in every language because it's a product name.
+- **Ribbon**: "Machining" is a specialty tab after Weldments, hideable like Sheet Metal. Its label is the same in every language (English only, like all fork text).
   - Two buttons: **Setup** (`machining.project`, opens the card; New Setup is inside it) and **Tool Library**.
   - Card refusals drop the engine's "invalid parameters for `cmd`:" prefix.
   - Text fields use SolidCraft's shared kit, which types in a monospace font; left as is (changing it is an upstream kit change).
-- **English only**: CamCraft strings have no translations. `camcraft::english_only` exempts them from the two complete-catalog checks.
+- **English only**: Machining strings have no translations. `machining::english_only` exempts them from the two complete-catalog checks.
 - **Stock** (bite 2): either the model's box plus margins (side, top, bottom), or a fixed block centred on the model in XY with its bottom on the model's bottom.
   - The model box is the union of the `bbox` of every body from `inspect.measure` (exact geometry).
   - A fixed block smaller than the model is refused.
@@ -39,7 +39,7 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 - **Sidecar format 2** adds `stock` and `origin` per setup. Format 1 files load with the defaults.
 - **Card edits**: dragging a length only updates a draft, which is sent on release. Each send writes the sidecar.
 - **Viewport overlay**: while the card is open, the chosen setup's stock box (accent colour) and its work-zero axes (theme axis colours) are drawn. The hook is one line in `viewport.rs`.
-- **Tool library** (bite 3): per user, not per design, at `<data dir>/CamCraft/tools.json`. On Windows that's `%LOCALAPPDATA%\SolidCraft\CamCraft\tools.json`.
+- **Tool library** (bite 3): per user, not per design, at `<data dir>/Machining/tools.json`. On Windows that's `%LOCALAPPDATA%\SolidCraft\Machining\tools.json`.
   - Until the first change it is a starter kit for a 6040 in wood, and nothing is written.
   - An unreadable library file is never overwritten.
   - Tools are validated: sizes, flutes 1–12, stepdown ≤ flute length, stepover 1–100 % of the diameter, rpm ≤ 60,000, feeds ≤ 20,000 mm/min, V and point angles.
@@ -97,10 +97,12 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - The search for the next spot runs on a coarse grid (an eighth of the tool) with half a cell of slack, which keeps the sample plate's plan under a second in a release build.
   - Drills and V-bits are refused; loads outside 2–50 % of the tool are refused (wider: use a pocket).
 - **Sidecar format 5** adds the `adaptive` operation kind (format 4: pockets, drilling, tabs).
+- **Renamed from CamCraft to Machining** (after bite 8). The tab, card, strings (`ui.machining.*`), sidecar (`<stem>.machining.json`) and tool library folder (`Machining/`) all moved. Old files are still read: a `<stem>.camcraft.json` is loaded when the new sidecar is missing, and `CamCraft/tools.json` when the new library is missing; each is written under the new name at the next change and the old file is left alone. Upstream's own mentions of its planned CamCraft (ROADMAP, RFC 0001) are left untouched.
+- **Setup names** are edited in the card's Name row: Enter or leaving the field renames; a blank name is refused and the field goes back. New setups still start as "Setup N".
 - **Sidecar format 3** adds `operations` per setup. Setups and operations share one id sequence. Format 2 files load with no operations.
 
 ## Bites
-1. CamCraft tab, card, sidecar project, New Setup. *(done)*
+1. Machining tab, card, sidecar project, New Setup. *(done)*
 2. Setup: stock and work origin. *(done)*
 3. Tool library. *(done)*
 4. 2D Contour with toolpath preview. *(done)*

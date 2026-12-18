@@ -4,17 +4,17 @@ use super::*;
 fn ribbon_setup_opens_the_card() {
     let mut h = crate::scenario::Harness::new();
     h.app.start("machining.project");
-    assert!(h.app.camcraft.is_open());
-    let report = h.app.camcraft.report.clone().expect("reported");
+    assert!(h.app.machining.is_open());
+    let report = h.app.machining.report.clone().expect("reported");
     assert!(setup_names(&report).is_empty(), "opening the card adds nothing");
     run(&mut h.app, "machining.setup.add", &json!({}));
-    let report = h.app.camcraft.report.clone().expect("reported");
+    let report = h.app.machining.report.clone().expect("reported");
     assert_eq!(setup_names(&report), vec!["Setup 1".to_string()]);
     h.frame();
 }
 
 #[test]
-fn camcraft_tab_has_one_setup_button_and_the_library() {
+fn machining_tab_has_one_setup_button_and_the_library() {
     let ids: Vec<&str> = crate::workspace::SECTIONS.iter().filter(|s| s.tab == TAB).flat_map(|s| s.ids.iter().copied()).collect();
     assert_eq!(ids, ["machining.project", "machining.tools.list"]);
     assert_eq!(crate::workspace::tab_name(TAB), TAB_LABEL);
@@ -29,18 +29,18 @@ fn the_project_saves_with_the_design() {
     let design = h.dir.join("plate.solidcraft");
     h.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
     h.frame();
-    assert!(h.dir.join("plate.camcraft.json").exists(), "the first save writes the CamCraft project beside the design");
-    assert!(h.app.camcraft.error.is_none(), "{:?}", h.app.camcraft.error);
+    assert!(h.dir.join("plate.machining.json").exists(), "the first save writes the machining project beside the design");
+    assert!(h.app.machining.error.is_none(), "{:?}", h.app.machining.error);
 }
 
 #[test]
-fn a_design_that_never_used_camcraft_gets_no_project_file() {
+fn a_design_that_never_used_machining_gets_no_project_file() {
     let mut h = crate::scenario::Harness::new();
     h.frame();
     let design = h.dir.join("plain.solidcraft");
     h.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
     h.frame();
-    assert!(!h.dir.join("plain.camcraft.json").exists());
+    assert!(!h.dir.join("plain.machining.json").exists());
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn millimetres_drop_trailing_zeros() {
 }
 
 #[test]
-fn tool_library_is_on_the_camcraft_tab() {
+fn tool_library_is_on_the_machining_tab() {
     let ids: Vec<&str> = crate::workspace::SECTIONS.iter().filter(|s| s.tab == TAB).flat_map(|s| s.ids.iter().copied()).collect();
     assert!(ids.contains(&"machining.tools.list"), "{ids:?}");
     assert!(OPENS_CARD.contains(&"machining.tools.list"));
@@ -87,26 +87,26 @@ fn a_new_contour_shows_its_summary_and_draws_its_toolpath() {
         .and_then(|f| f["index"].as_u64())
         .expect("bottom face");
     run(&mut h.app, "machining.operation.add", &json!({"setup": 1, "tool": 1, "face": {"body": "Plate", "index": bottom}}));
-    assert!(h.app.camcraft.error.is_none(), "{:?}", h.app.camcraft.error);
-    assert!(h.app.camcraft.operation.is_some(), "the new operation is the chosen one");
+    assert!(h.app.machining.error.is_none(), "{:?}", h.app.machining.error);
+    assert!(h.app.machining.operation.is_some(), "the new operation is the chosen one");
     h.frame();
-    let path = h.app.camcraft.path.as_ref().expect("the toolpath is made while the card shows");
+    let path = h.app.machining.path.as_ref().expect("the toolpath is made while the card shows");
     assert!(path.strokes.iter().any(|(rapid, _)| !rapid), "cuts to draw");
     assert!(matches!(path.summary, Ok((passes, cut, _)) if passes > 0 && cut > 0.0));
 
     // Holding tabs: the deepest passes rise over them.
-    let op = h.app.camcraft.operation;
+    let op = h.app.machining.operation;
     run(&mut h.app, "machining.operation.edit", &json!({"operation": op, "bottom_offset": -0.3, "tabs": {"count": 4}}));
     h.frame();
-    let path = h.app.camcraft.path.as_ref().expect("toolpath");
+    let path = h.app.machining.path.as_ref().expect("toolpath");
     assert!(path.summary.is_ok(), "{:?}", path.summary);
     let low = path.strokes.iter().filter(|(rapid, _)| !rapid).flat_map(|(_, p)| p.iter().map(|q| q[2])).fold(f64::INFINITY, f64::min);
     assert!(path.strokes.iter().filter(|(rapid, _)| !rapid).flat_map(|(_, p)| p.iter()).any(|q| (q[2] - (low + 1.5)).abs() < 1e-6), "over the tabs");
 
     // Posting needs a folder: an unsaved design is refused in plain words.
     post(&mut h.app, 1);
-    assert!(h.app.camcraft.error.as_deref().is_some_and(|e| e.starts_with("save the design first")), "{:?}", h.app.camcraft.error);
-    assert!(h.app.camcraft.posted.is_none());
+    assert!(h.app.machining.error.as_deref().is_some_and(|e| e.starts_with("save the design first")), "{:?}", h.app.machining.error);
+    assert!(h.app.machining.posted.is_none());
 
     // A pocket on the plate's top: cleared down to it, with no side or tabs to set.
     let top = faces["faces"]
@@ -116,21 +116,21 @@ fn a_new_contour_shows_its_summary_and_draws_its_toolpath() {
         .find(|f| f["plane_normal"][2].as_f64().is_some_and(|z| (z - 1.0).abs() < 1e-6))
         .and_then(|f| f["index"].as_u64())
         .expect("top face");
-    let before = h.app.camcraft.operation;
+    let before = h.app.machining.operation;
     run(&mut h.app, "machining.operation.add", &json!({"setup": 1, "tool": 1, "kind": "pocket", "face": {"body": "Plate", "index": top}}));
-    assert!(h.app.camcraft.error.is_none(), "{:?}", h.app.camcraft.error);
+    assert!(h.app.machining.error.is_none(), "{:?}", h.app.machining.error);
     h.frame();
-    let pocket = h.app.camcraft.path.as_ref().expect("pocket toolpath");
+    let pocket = h.app.machining.path.as_ref().expect("pocket toolpath");
     assert!(matches!(pocket.summary, Ok((1, _, _))), "one 1 mm pass: {:?}", pocket.summary);
-    h.app.camcraft.operation = before;
-    h.app.camcraft.path = None;
+    h.app.machining.operation = before;
+    h.app.machining.path = None;
     h.frame();
 
     // A tool too big for the outline: the card says why instead of drawing.
-    let op = h.app.camcraft.operation;
+    let op = h.app.machining.operation;
     run(&mut h.app, "machining.operation.edit", &json!({"operation": op, "side": "inside", "stock_to_leave": 40}));
     h.frame();
-    let path = h.app.camcraft.path.as_ref().expect("a toolpath state");
+    let path = h.app.machining.path.as_ref().expect("a toolpath state");
     assert!(path.summary.is_err() && path.strokes.is_empty(), "{:?}", path.summary);
 }
 

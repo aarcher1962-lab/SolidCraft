@@ -43,7 +43,6 @@ pub mod browser_search;
 #[cfg(test)]
 mod browser_search_tests;
 mod brush_3d;
-pub mod camcraft;
 pub mod canvas;
 mod card_resize;
 pub mod cli_link;
@@ -209,6 +208,7 @@ mod loft_rails_dialog_tests;
 pub mod log_file;
 #[cfg(test)]
 mod look_at_tests;
+pub mod machining;
 #[cfg(test)]
 mod manage_dialogs_tests;
 mod material_card_review;
@@ -1316,8 +1316,8 @@ pub struct SolveApp {
     pub settings_reset: Vec<prefs::SettingReset>,
     /// Insert McMaster-Carr Component's panel (`mcmaster`): the host draws its web page.
     pub mcmaster: mcmaster::McMaster,
-    /// CamCraft's browser card (`camcraft`, fork-only).
-    pub camcraft: camcraft::CamCraft,
+    /// Machining's browser card (`machining`, fork-only).
+    pub machining: machining::Machining,
     /// The last command was a big operation: autosave after it.
     pub big_operation: bool,
     /// Autosave interval (minutes; 0 = only after big operations). A preference.
@@ -1747,7 +1747,7 @@ impl SolveApp {
             graphics_fallback: None,
             settings_reset: Vec::new(),
             mcmaster: Default::default(),
-            camcraft: Default::default(),
+            machining: Default::default(),
             big_operation: false,
             autosave_minutes: 5.0,
             custom_titlebar: false,
@@ -4022,8 +4022,8 @@ impl SolveApp {
             });
             return;
         }
-        if camcraft::OPENS_CARD.contains(&id) {
-            camcraft::start(self, id);
+        if machining::OPENS_CARD.contains(&id) {
+            machining::start(self, id);
             return;
         }
         if id == "parts.mcmaster" {
@@ -6630,7 +6630,7 @@ impl SolveApp {
         stand_up::show(self, ui.ctx());
         prefs_notice::show(self, ui.ctx());
         mcmaster::show(self, ui.ctx());
-        camcraft::show(self, ui.ctx());
+        machining::show(self, ui.ctx());
         file_load::show_refusal(self, ui.ctx());
         context_menu::show(self, ui.ctx());
         mouse_gesture::show(self, ui.ctx());
