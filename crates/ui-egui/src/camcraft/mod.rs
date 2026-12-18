@@ -12,6 +12,8 @@ use solidcraft_feature_machining::{Bounds, OriginCorner, OriginHeight, Stock, Wo
 
 use crate::{SolveApp, ui_kit};
 
+mod tools;
+
 /// The ribbon tab's registry name.
 pub const TAB: &str = "CAMCRAFT";
 
@@ -19,7 +21,7 @@ pub const TAB: &str = "CAMCRAFT";
 pub const TAB_LABEL: &str = "CamCraft";
 
 /// Commands that open the CamCraft card when started from the ribbon (a program gets data).
-pub const OPENS_CARD: &[&str] = &["machining.project", "machining.save", "machining.setup.add"];
+pub const OPENS_CARD: &[&str] = &["machining.project", "machining.save", "machining.setup.add", "machining.tools.list"];
 
 /// Fork-only messages kept in English alone: the translation checks skip them (other languages
 /// fall back to English). CamCraft's own keys, and the fork's compact ribbon labels.
@@ -52,6 +54,8 @@ pub struct CamCraft {
     selected: Option<u32>,
     /// A stock being dragged, not yet sent: the setup and its stock.
     draft: Option<(u32, Stock)>,
+    /// The tool library card.
+    tools: tools::ToolsCard,
 }
 
 impl CamCraft {
@@ -78,6 +82,10 @@ struct SetupView {
 
 /// A ribbon command for CamCraft: runs it and opens the card on the result.
 pub(crate) fn start(app: &mut SolveApp, id: &str) {
+    if id == "machining.tools.list" {
+        tools::start(app);
+        return;
+    }
     app.camcraft.open = true;
     run(app, id, &json!({}));
 }
@@ -145,6 +153,7 @@ fn mm(v: f64) -> String {
 
 /// Draws the CamCraft card while it is open.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    tools::show(app, ctx);
     if !app.camcraft.open {
         return;
     }

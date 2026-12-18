@@ -34,3 +34,10 @@ fn millimetres_drop_trailing_zeros() {
     assert_eq!(mm(0.125), "0.13");
     assert_eq!(mm(-2.0), "-2");
 }
+
+#[test]
+fn tool_library_is_on_the_camcraft_tab() {
+    let ids: Vec<&str> = crate::workspace::SECTIONS.iter().filter(|s| s.tab == TAB).flat_map(|s| s.ids.iter().copied()).collect();
+    assert!(ids.contains(&"machining.tools.list"), "{ids:?}");
+    assert!(OPENS_CARD.contains(&"machining.tools.list"));
+}

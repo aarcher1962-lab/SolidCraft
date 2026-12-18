@@ -1,0 +1,391 @@
+//! The tool library: the cutters on the shelf, with starting feeds and speeds.
+//!
+//! The library is one JSON file per user (the engine decides where). Operations copy the tool
+//! they use into the project, so editing the library never changes a saved toolpath.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{MachiningError, Result};
+
+/// The library format this build writes.
+pub const LIBRARY_FORMAT: u32 = 1;
+/// Most tools one library holds.
+pub const MAX_TOOLS: usize = 500;
+/// Largest library file read (bytes).
+pub const MAX_LIBRARY_BYTES: usize = 4 * 1024 * 1024;
+/// Longest tool name, in characters.
+pub const MAX_TOOL_NAME: usize = 120;
+
+/// The cutting end of a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Shape {
+    /// Square end: contours, pockets, adaptive clearing.
+    FlatEndMill,
+    /// Round end: 3D finishing and fillets.
+    BallEndMill,
+    /// Pointed: engraving and chamfers. `tip_angle` is the included angle (degrees), and
+    /// `tip_diameter` the flat at its point (mm, 0 for a sharp point).
+    VBit { tip_angle: f64, tip_diameter: f64 },
+    /// A twist drill; `point_angle` is its included angle (degrees, 118 or 135 usually).
+    Drill { point_angle: f64 },
+}
+
+/// Starting feeds and speeds for a tool. Operations copy them and can change them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cutting {
+    /// Spindle speed (rev/min).
+    pub spindle_rpm: f64,
+    /// Cutting feed (mm/min).
+    pub feed: f64,
+    /// Plunge and ramp feed (mm/min).
+    pub plunge_feed: f64,
+    /// Depth taken in one pass (mm).
+    pub stepdown: f64,
+    /// Sideways step between passes, as a share of the diameter (0.01 to 1).
+    pub stepover: f64,
+}
+
+/// One tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    pub id: u32,
+    pub name: String,
+    pub shape: Shape,
+    /// Cutting diameter (mm).
+    pub diameter: f64,
+    /// Number of flutes.
+    pub flutes: u32,
+    /// Length of the cutting part (mm): the deepest it can cut.
+    pub flute_length: f64,
+    /// Length out of the collet (mm).
+    pub stickout: f64,
+    pub cutting: Cutting,
+}
+
+/// A number in a range, or a refusal naming it.
+fn within(what: &str, v: f64, lo: f64, hi: f64) -> Result<()> {
+    if v.is_finite() && (lo..=hi).contains(&v) {
+        Ok(())
+    } else {
+        Err(MachiningError::Invalid(format!("{what} must be between {lo} and {hi} (got {v})")))
+    }
+}
+
+impl Tool {
+    /// Refuses a tool that could not cut: sizes, flutes, angles and feeds out of range or not
+    /// consistent with each other.
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(MachiningError::Invalid("a tool needs a name".into()));
+        }
+        within("the diameter (mm)", self.diameter, 0.1, 50.0)?;
+        if !(1..=12).contains(&self.flutes) {
+            return Err(MachiningError::Invalid(format!("flutes must be between 1 and 12 (got {})", self.flutes)));
+        }
+        within("the flute length (mm)", self.flute_length, 0.1, 200.0)?;
+        within("the stickout (mm)", self.stickout, 0.1, 300.0)?;
+        if self.stickout < self.flute_length {
+            return Err(MachiningError::Invalid("the stickout can't be shorter than the flute length".into()));
+        }
+        match self.shape {
+            Shape::VBit { tip_angle, tip_diameter } => {
+                within("the V-bit angle (degrees)", tip_angle, 10.0, 170.0)?;
+                within("the tip diameter (mm)", tip_diameter, 0.0, self.diameter)?;
+                if tip_diameter >= self.diameter {
+                    return Err(MachiningError::Invalid("the tip diameter must be smaller than the diameter".into()));
+                }
+            }
+            Shape::Drill { point_angle } => within("the drill point angle (degrees)", point_angle, 60.0, 180.0)?,
+            Shape::FlatEndMill | Shape::BallEndMill => {}
+        }
+        let c = &self.cutting;
+        within("the spindle speed (rpm)", c.spindle_rpm, 1.0, 60_000.0)?;
+        within("the feed (mm/min)", c.feed, 1.0, 20_000.0)?;
+        within("the plunge feed (mm/min)", c.plunge_feed, 1.0, 20_000.0)?;
+        within("the stepdown (mm)", c.stepdown, 0.01, self.flute_length)?;
+        within("the stepover (share of the diameter)", c.stepover, 0.01, 1.0)?;
+        Ok(())
+    }
+
+    /// The chip load (mm per tooth) its feeds give: feed ÷ (rpm × flutes).
+    pub fn chip_load(&self) -> f64 {
+        let c = &self.cutting;
+        let per_rev = c.spindle_rpm * f64::from(self.flutes.max(1));
+        if per_rev > 0.0 { c.feed / per_rev } else { 0.0 }
+    }
+
+    /// The sideways step (mm).
+    pub fn stepover_mm(&self) -> f64 {
+        self.cutting.stepover * self.diameter
+    }
+
+    /// A new tool of `shape` with sensible sizes and feeds for a hobby router in wood.
+    pub fn template(shape: Shape) -> Tool {
+        let base = |name: &str, diameter: f64, flutes: u32, flute_length: f64, cutting: Cutting| Tool {
+            id: 0,
+            name: name.to_string(),
+            shape,
+            diameter,
+            flutes,
+            flute_length,
+            stickout: flute_length + 10.0,
+            cutting,
+        };
+        match shape {
+            Shape::FlatEndMill => base(
+                "3.175 mm flat end mill",
+                3.175,
+                2,
+                12.0,
+                Cutting { spindle_rpm: 18_000.0, feed: 800.0, plunge_feed: 300.0, stepdown: 1.0, stepover: 0.4 },
+            ),
+            Shape::BallEndMill => base(
+                "3.175 mm ball end mill",
+                3.175,
+                2,
+                12.0,
+                Cutting { spindle_rpm: 18_000.0, feed: 800.0, plunge_feed: 300.0, stepdown: 0.5, stepover: 0.15 },
+            ),
+            Shape::VBit { .. } => {
+                base("90° V-bit", 6.35, 2, 6.0, Cutting { spindle_rpm: 18_000.0, feed: 600.0, plunge_feed: 200.0, stepdown: 0.5, stepover: 0.2 })
+            }
+            Shape::Drill { .. } => {
+                base("3 mm drill", 3.0, 2, 20.0, Cutting { spindle_rpm: 10_000.0, feed: 300.0, plunge_feed: 200.0, stepdown: 1.0, stepover: 1.0 })
+            }
+        }
+    }
+}
+
+/// The tool library.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    pub format: u32,
+    pub tools: Vec<Tool>,
+    pub next_id: u32,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Library { format: LIBRARY_FORMAT, tools: Vec::new(), next_id: 1 }
+    }
+}
+
+impl Library {
+    /// The tools a new library starts with: a small kit for a 6040 router cutting wood, plastic
+    /// and soft aluminium. Feeds and speeds are conservative starting points, not a promise.
+    pub fn starter() -> Library {
+        let mut lib = Library::default();
+        let six_mm = Tool {
+            name: "6 mm flat end mill".into(),
+            diameter: 6.0,
+            flute_length: 17.0,
+            stickout: 30.0,
+            cutting: Cutting { spindle_rpm: 16_000.0, feed: 1200.0, plunge_feed: 400.0, stepdown: 1.5, stepover: 0.4 },
+            ..Tool::template(Shape::FlatEndMill)
+        };
+        let one_flute = Tool {
+            name: "3.175 mm single-flute end mill (plastic, aluminium)".into(),
+            flutes: 1,
+            cutting: Cutting { spindle_rpm: 18_000.0, feed: 600.0, plunge_feed: 150.0, stepdown: 0.5, stepover: 0.3 },
+            ..Tool::template(Shape::FlatEndMill)
+        };
+        for tool in [
+            Tool::template(Shape::FlatEndMill),
+            six_mm,
+            one_flute,
+            Tool::template(Shape::BallEndMill),
+            Tool::template(Shape::VBit { tip_angle: 90.0, tip_diameter: 0.2 }),
+            Tool::template(Shape::Drill { point_angle: 118.0 }),
+        ] {
+            // The starter tools are valid by construction; a refusal would only skip one.
+            let _ = lib.add(tool);
+        }
+        lib
+    }
+
+    /// Reads a library file; refuses files that are too large, newer or invalid, and gives
+    /// duplicate ids new ones.
+    pub fn from_json(text: &str) -> Result<Self> {
+        if text.len() > MAX_LIBRARY_BYTES {
+            return Err(MachiningError::TooLarge { bytes: text.len() });
+        }
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| MachiningError::BadProject(e.to_string()))?;
+        let found = value.get("format").and_then(serde_json::Value::as_u64).unwrap_or(u64::from(LIBRARY_FORMAT));
+        if found > u64::from(LIBRARY_FORMAT) {
+            return Err(MachiningError::NewerFormat { found: u32::try_from(found).unwrap_or(u32::MAX) });
+        }
+        let mut lib: Library = serde_json::from_value(value).map_err(|e| MachiningError::BadProject(e.to_string()))?;
+        if lib.tools.len() > MAX_TOOLS {
+            return Err(MachiningError::BadProject(format!("{} tools, over the limit of {MAX_TOOLS}", lib.tools.len())));
+        }
+        for tool in &mut lib.tools {
+            tool.name = clean(&tool.name);
+            tool.validate().map_err(|e| MachiningError::BadProject(format!("tool \"{}\": {e}", tool.name)))?;
+        }
+        lib.format = LIBRARY_FORMAT;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut next = lib.tools.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1).max(lib.next_id).max(1);
+        for tool in &mut lib.tools {
+            if tool.id == 0 || !seen.insert(tool.id) {
+                tool.id = next;
+                seen.insert(next);
+                next = next.saturating_add(1);
+            }
+        }
+        lib.next_id = next;
+        Ok(lib)
+    }
+
+    /// The library's text: pretty JSON.
+    pub fn to_json(&self) -> Result<String> {
+        serde_json::to_string_pretty(self)
+            .map(|mut s| {
+                s.push('\n');
+                s
+            })
+            .map_err(|e| MachiningError::Invalid(e.to_string()))
+    }
+
+    /// Adds `tool` (its id is ignored) and returns its new id.
+    pub fn add(&mut self, mut tool: Tool) -> Result<u32> {
+        if self.tools.len() >= MAX_TOOLS {
+            return Err(MachiningError::Invalid(format!("a library holds at most {MAX_TOOLS} tools")));
+        }
+        tool.name = clean(&tool.name);
+        tool.validate()?;
+        let id = self.next_id.max(1);
+        self.next_id = id.checked_add(1).ok_or_else(|| MachiningError::Invalid("no tool ids left".into()))?;
+        tool.id = id;
+        self.tools.push(tool);
+        Ok(id)
+    }
+
+    /// Replaces the tool with `tool.id`; nothing changes unless the new tool is valid.
+    pub fn replace(&mut self, mut tool: Tool) -> Result<()> {
+        tool.name = clean(&tool.name);
+        tool.validate()?;
+        let slot = self.tools.iter_mut().find(|t| t.id == tool.id).ok_or_else(|| MachiningError::Invalid(format!("no tool {}", tool.id)))?;
+        *slot = tool;
+        Ok(())
+    }
+
+    /// Removes a tool.
+    pub fn remove(&mut self, id: u32) -> Result<()> {
+        let before = self.tools.len();
+        self.tools.retain(|t| t.id != id);
+        if self.tools.len() == before {
+            return Err(MachiningError::Invalid(format!("no tool {id}")));
+        }
+        Ok(())
+    }
+
+    /// The tool with `id`.
+    pub fn tool(&self, id: u32) -> Option<&Tool> {
+        self.tools.iter().find(|t| t.id == id)
+    }
+}
+
+/// A name without control characters, trimmed and cut to [`MAX_TOOL_NAME`].
+fn clean(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(MAX_TOOL_NAME).collect::<String>().trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_starter_kit_is_valid_and_round_trips() {
+        let lib = Library::starter();
+        assert_eq!(lib.tools.len(), 6);
+        for tool in &lib.tools {
+            tool.validate().expect("valid");
+        }
+        let ids: Vec<u32> = lib.tools.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(Library::from_json(&lib.to_json().expect("writes")).expect("reads"), lib);
+    }
+
+    #[test]
+    fn chip_load_and_stepover() {
+        let t = Tool::template(Shape::FlatEndMill);
+        // 800 mm/min ÷ (18000 rpm × 2 flutes)
+        assert!((t.chip_load() - 800.0 / 36_000.0).abs() < 1e-12);
+        assert!((t.stepover_mm() - 0.4 * 3.175).abs() < 1e-12);
+    }
+
+    #[test]
+    fn tools_that_could_not_cut_are_refused() {
+        let ok = Tool::template(Shape::FlatEndMill);
+        let bad: Vec<Tool> = vec![
+            Tool { name: "  ".into(), ..ok.clone() },
+            Tool { diameter: 0.0, ..ok.clone() },
+            Tool { diameter: f64::NAN, ..ok.clone() },
+            Tool { flutes: 0, ..ok.clone() },
+            Tool { flutes: 40, ..ok.clone() },
+            Tool { stickout: 5.0, ..ok.clone() },
+            Tool { cutting: Cutting { stepdown: 13.0, ..ok.cutting }, ..ok.clone() },
+            Tool { cutting: Cutting { stepover: 0.0, ..ok.cutting }, ..ok.clone() },
+            Tool { cutting: Cutting { feed: f64::INFINITY, ..ok.cutting }, ..ok.clone() },
+            Tool { cutting: Cutting { spindle_rpm: -1.0, ..ok.cutting }, ..ok.clone() },
+            Tool { shape: Shape::VBit { tip_angle: 5.0, tip_diameter: 0.0 }, ..ok.clone() },
+            Tool { shape: Shape::VBit { tip_angle: 60.0, tip_diameter: 3.175 }, ..ok.clone() },
+            Tool { shape: Shape::Drill { point_angle: 200.0 }, ..ok.clone() },
+        ];
+        for t in bad {
+            assert!(t.validate().is_err(), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn add_replace_remove() {
+        let mut lib = Library::default();
+        let id = lib.add(Tool::template(Shape::BallEndMill)).expect("adds");
+        let mut changed = lib.tool(id).cloned().expect("there");
+        changed.name = "Ball 1/8\u{7}".into();
+        changed.cutting.feed = 1000.0;
+        lib.replace(changed).expect("replaces");
+        assert_eq!(lib.tool(id).map(|t| (t.name.as_str(), t.cutting.feed)), Some(("Ball 1/8", 1000.0)));
+        // An invalid replacement changes nothing.
+        let mut broken = lib.tool(id).cloned().expect("there");
+        broken.diameter = -1.0;
+        assert!(lib.replace(broken).is_err());
+        assert_eq!(lib.tool(id).map(|t| t.diameter), Some(3.175));
+        lib.remove(id).expect("removes");
+        assert!(lib.remove(id).is_err());
+        // Ids are not reused.
+        assert_eq!(lib.add(Tool::template(Shape::FlatEndMill)).expect("adds"), 2);
+    }
+
+    #[test]
+    fn hostile_library_files_never_panic() {
+        for text in ["", "{}", "[]", r#"{"tools": 4}"#, r#"{"format": 9}"#, r#"{"tools": [{"id": 1}]}"#, r#"{"next_id": 4294967295}"#] {
+            let _ = Library::from_json(text);
+        }
+        assert!(matches!(Library::from_json(r#"{"format": 9}"#), Err(MachiningError::NewerFormat { found: 9 })));
+        // A hand-edited impossible tool is refused, not loaded.
+        let mut lib = Library::starter();
+        if let Some(t) = lib.tools.first_mut() {
+            t.flutes = 0;
+        }
+        let text = lib.to_json().expect("writes");
+        assert!(Library::from_json(&text).is_err());
+    }
+
+    #[test]
+    fn duplicate_ids_are_renumbered() {
+        let mut lib = Library::starter();
+        if let Some(t) = lib.tools.get_mut(1) {
+            t.id = 1;
+        }
+        let back = Library::from_json(&lib.to_json().expect("writes")).expect("reads");
+        let mut ids: Vec<u32> = back.tools.iter().map(|t| t.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 6);
+    }
+}

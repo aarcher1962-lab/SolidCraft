@@ -15,12 +15,17 @@ use solidcraft_engine::{Result, Session};
 use solidcraft_feature_machining::{Bounds, Project, Stock, WorkOrigin};
 
 pub mod store;
+pub mod tools;
 
 const PROJECT_CONTRACT: TypedContract<ProjectParams> = TypedContract::new();
 const SAVE_CONTRACT: TypedContract<SaveParams> = TypedContract::new();
 const SETUP_ADD_CONTRACT: TypedContract<SetupAddParams> = TypedContract::new();
 const SETUP_EDIT_CONTRACT: TypedContract<SetupEditParams> = TypedContract::new();
 const SETUP_REMOVE_CONTRACT: TypedContract<SetupRemoveParams> = TypedContract::new();
+const TOOLS_LIST_CONTRACT: TypedContract<tools::ListParams> = TypedContract::new();
+const TOOLS_ADD_CONTRACT: TypedContract<tools::AddParams> = TypedContract::new();
+const TOOLS_EDIT_CONTRACT: TypedContract<tools::EditParams> = TypedContract::new();
+const TOOLS_REMOVE_CONTRACT: TypedContract<tools::RemoveParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.project", "CamCraft Project", solidcraft_engine::checked!("machining.project", project))
@@ -68,6 +73,42 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&SETUP_REMOVE_CONTRACT)
         .output(output_schema_for::<SetupRemoved>)
         .params("setup (id) → removed, project"),
+    CommandSpec::new("machining.tools.list", "Tool Library", solidcraft_engine::checked!("machining.tools.list", tools::list))
+        .icon("library")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&TOOLS_LIST_CONTRACT)
+        .output(output_schema_for::<tools::LibraryReport>)
+        .params("→ tools (each with chip_load, mm per tooth), path (the library file), saved. The library is per user, not per design"),
+    CommandSpec::new("machining.tools.add", "New Tool", solidcraft_engine::checked!("machining.tools.add", tools::add))
+        .icon("new")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&TOOLS_ADD_CONTRACT)
+        .output(output_schema_for::<tools::ToolChanged>)
+        .params("kind? (flat_end_mill default, ball_end_mill, v_bit, drill), name? → tool (its id), library. Starts from sizes and feeds for a hobby router in wood"),
+    CommandSpec::new("machining.tools.edit", "Edit Tool", solidcraft_engine::checked!("machining.tools.edit", tools::edit_tool))
+        .icon("edit")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&TOOLS_EDIT_CONTRACT)
+        .output(output_schema_for::<tools::ToolChanged>)
+        .params(
+            "tool (id), changes ({name?, shape? ({kind: flat_end_mill|ball_end_mill} | {kind: v_bit, tip_angle, tip_diameter} | {kind: drill, point_angle}), \
+             diameter?, flutes?, flute_length?, stickout? (mm), cutting? ({spindle_rpm?, feed?, plunge_feed? (mm/min), stepdown? (mm), stepover? (share of the diameter)})}) \
+             → tool, library. Refused, changing nothing, when the tool could not cut",
+        ),
+    CommandSpec::new("machining.tools.remove", "Remove Tool", solidcraft_engine::checked!("machining.tools.remove", tools::remove))
+        .icon("delete")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&TOOLS_REMOVE_CONTRACT)
+        .output(output_schema_for::<Value>)
+        .params("tool (id) → removed, library"),
 ];
 
 /// `machining.project` takes nothing.

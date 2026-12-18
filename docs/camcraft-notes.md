@@ -34,6 +34,11 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 - **Sidecar format 2** adds `stock` and `origin` per setup. Format 1 files load with the defaults.
 - **Card edits**: dragging a length only updates a draft, which is sent on release. Each send writes the sidecar.
 - **Viewport overlay**: while the card is open, the chosen setup's stock box (accent colour) and its work-zero axes (theme axis colours) are drawn. The hook is one line in `viewport.rs`.
+- **Tool library** (bite 3): per user, not per design, at `<data dir>/CamCraft/tools.json`. On Windows that's `%LOCALAPPDATA%\SolidCraft\CamCraft\tools.json`.
+  - Until the first change it is a starter kit for a 6040 in wood, and nothing is written.
+  - An unreadable library file is never overwritten.
+  - Tools are validated: sizes, flutes 1–12, stepdown ≤ flute length, stepover 1–100 % of the diameter, rpm ≤ 60,000, feeds ≤ 20,000 mm/min, V and point angles.
+  - Operations will copy the tool they use into the project (bite 4), so library edits never change a saved toolpath.
 - **GRBL 1.1f facts to respect in the post**:
   - No tool changes (M6).
   - No canned drilling cycles (G81–G89).
@@ -43,7 +48,7 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 ## Bites
 1. CamCraft tab, card, sidecar project, New Setup. *(done)*
 2. Setup: stock and work origin. *(done)*
-3. Tool library.
+3. Tool library. *(done)*
 4. 2D Contour with toolpath preview.
 5. GRBL post (first air cut).
 6. Pocket. 7. Drilling/boring. 8. Adaptive clearing. 9. Simulation.
