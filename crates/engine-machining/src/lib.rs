@@ -127,7 +127,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "setup (id), tool (library tool id; a copy is kept), face? ({body, index}; default: the face picked in the design; flat and square to Z), \
              name?, side? (outside|inside|on), direction? (climb|conventional), bottom_offset? (mm below (-) or above the face), \
-             stock_to_leave? (mm), clearance? (mm above the stock) → operation (its id), project. A 2D contour round the face's outer outline",
+             stock_to_leave? (mm), clearance? (mm above the stock), tabs? ({count?, width?, height?}: holding tabs left on the deepest passes; count 0 for none) \
+             → operation (its id), project. A 2D contour round the face's outer outline",
         ),
     CommandSpec::new("machining.operation.edit", "Edit Operation", solidcraft_engine::checked!("machining.operation.edit", ops::edit))
         .icon("edit")
@@ -136,7 +137,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .contract(&OPERATION_EDIT_CONTRACT)
         .output(output_schema_for::<ops::OperationChanged>)
-        .params("operation (id), name?, tool? (library tool id, copied in), face?, side?, direction?, bottom_offset?, stock_to_leave?, clearance? → operation, project"),
+        .params("operation (id), name?, tool? (library tool id, copied in), face?, side?, direction?, bottom_offset?, stock_to_leave?, clearance?, tabs? ({count?, width?, height?}) → operation, project"),
     CommandSpec::new("machining.operation.remove", "Remove Operation", solidcraft_engine::checked!("machining.operation.remove", ops::remove))
         .icon("delete")
         .read_only()

@@ -35,6 +35,21 @@ pub struct AddParams {
     pub stock_to_leave: Option<f64>,
     #[serde(default)]
     pub clearance: Option<f64>,
+    /// Holding tabs: any of count, width, height (mm).
+    #[serde(default)]
+    pub tabs: Option<TabsChange>,
+}
+
+/// Holding-tab values to change; missing ones keep their value.
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TabsChange {
+    #[serde(default)]
+    pub count: Option<u32>,
+    #[serde(default)]
+    pub width: Option<f64>,
+    #[serde(default)]
+    pub height: Option<f64>,
 }
 
 /// `machining.operation.edit`'s parameters.
@@ -62,6 +77,9 @@ pub struct EditParams {
     pub stock_to_leave: Option<f64>,
     #[serde(default)]
     pub clearance: Option<f64>,
+    /// Holding tabs: any of count, width, height (mm).
+    #[serde(default)]
+    pub tabs: Option<TabsChange>,
 }
 
 /// `machining.operation.remove`'s parameters.
@@ -130,7 +148,26 @@ fn contour_of(op: &mut Operation) -> &mut Contour {
 }
 
 /// Applies the contour fields a command was given.
-fn apply(c: &mut Contour, side: Option<Side>, direction: Option<Direction>, bottom_offset: Option<f64>, stock_to_leave: Option<f64>, clearance: Option<f64>) {
+fn apply(
+    c: &mut Contour,
+    side: Option<Side>,
+    direction: Option<Direction>,
+    bottom_offset: Option<f64>,
+    stock_to_leave: Option<f64>,
+    clearance: Option<f64>,
+    tabs: Option<TabsChange>,
+) {
+    if let Some(t) = tabs {
+        if let Some(v) = t.count {
+            c.tabs.count = v;
+        }
+        if let Some(v) = t.width {
+            c.tabs.width = v;
+        }
+        if let Some(v) = t.height {
+            c.tabs.height = v;
+        }
+    }
     if let Some(v) = side {
         c.side = v;
     }
@@ -163,7 +200,7 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> Result<Value> {
     geometry::face_profile(s, CMD, &face)?;
     let tool = tools::tool(CMD, a.tool)?;
     let mut contour = Contour { face, ..Contour::default() };
-    apply(&mut contour, a.side, a.direction, a.bottom_offset, a.stock_to_leave, a.clearance);
+    apply(&mut contour, a.side, a.direction, a.bottom_offset, a.stock_to_leave, a.clearance, a.tabs);
     let model = model_bounds(s);
     let (operation, entry) = store::edit(s, CMD, |project: &mut Project| {
         project.add_operation(a.setup, a.name.as_deref(), tool, Kind::Contour(contour)).map_err(|e| bad(CMD, e.to_string()))
@@ -192,7 +229,7 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(face) = e.face {
                     c.face = face;
                 }
-                apply(c, e.side, e.direction, e.bottom_offset, e.stock_to_leave, e.clearance);
+                apply(c, e.side, e.direction, e.bottom_offset, e.stock_to_leave, e.clearance, e.tabs);
             })
             .map_err(|err| bad(CMD, err.to_string()))
     })?;

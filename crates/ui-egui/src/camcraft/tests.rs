@@ -94,6 +94,15 @@ fn a_new_contour_shows_its_summary_and_draws_its_toolpath() {
     assert!(path.strokes.iter().any(|(rapid, _)| !rapid), "cuts to draw");
     assert!(matches!(path.summary, Ok((passes, cut, _)) if passes > 0 && cut > 0.0));
 
+    // Holding tabs: the deepest passes rise over them.
+    let op = h.app.camcraft.operation;
+    run(&mut h.app, "machining.operation.edit", &json!({"operation": op, "bottom_offset": -0.3, "tabs": {"count": 4}}));
+    h.frame();
+    let path = h.app.camcraft.path.as_ref().expect("toolpath");
+    assert!(path.summary.is_ok(), "{:?}", path.summary);
+    let low = path.strokes.iter().filter(|(rapid, _)| !rapid).flat_map(|(_, p)| p.iter().map(|q| q[2])).fold(f64::INFINITY, f64::min);
+    assert!(path.strokes.iter().filter(|(rapid, _)| !rapid).flat_map(|(_, p)| p.iter()).any(|q| (q[2] - (low + 1.5)).abs() < 1e-6), "over the tabs");
+
     // Posting needs a folder: an unsaved design is refused in plain words.
     post(&mut h.app, 1);
     assert!(h.app.camcraft.error.as_deref().is_some_and(|e| e.starts_with("save the design first")), "{:?}", h.app.camcraft.error);

@@ -3,6 +3,7 @@
 
 use cavalier_contours::polyline::{PlineSource, PlineSourceMut, Polyline, seg_arc_radius_and_center, seg_length};
 use cad_geom::det::{acos, atan2, cos, hypot, sin};
+use cavalier_contours::polyline::PlineVertex;
 use serde::{Deserialize, Serialize};
 
 use crate::operation::{Contour, Direction, Side};
@@ -123,6 +124,100 @@ impl Builder {
     }
 }
 
+/// One piece of a closed path: a line, or an arc about `centre` turning `sweep` radians
+/// (positive anticlockwise).
+#[derive(Debug, Clone, Copy)]
+struct Seg {
+    from: [f64; 2],
+    to: [f64; 2],
+    arc: Option<([f64; 2], f64)>,
+    length: f64,
+}
+
+impl Seg {
+    fn new(v1: PlineVertex<f64>, v2: PlineVertex<f64>) -> Self {
+        let length = seg_length(v1, v2);
+        let arc = (!v1.bulge_is_zero()).then(|| {
+            let (r, centre) = seg_arc_radius_and_center(v1, v2);
+            let sweep = if r > 0.0 { length / r } else { 0.0 };
+            ([centre.x, centre.y], if v1.bulge > 0.0 { sweep } else { -sweep })
+        });
+        Seg { from: [v1.x, v1.y], to: [v2.x, v2.y], arc, length }
+    }
+
+    /// The point `d` mm along the piece.
+    fn at(&self, d: f64) -> [f64; 2] {
+        if self.length <= 0.0 {
+            return self.from;
+        }
+        let t = (d / self.length).clamp(0.0, 1.0);
+        match self.arc {
+            None => [self.from[0] + (self.to[0] - self.from[0]) * t, self.from[1] + (self.to[1] - self.from[1]) * t],
+            Some(_) if t >= 1.0 => self.to,
+            Some((c, sweep)) => {
+                let r = hypot(self.from[0] - c[0], self.from[1] - c[1]);
+                let a = atan2(self.from[1] - c[1], self.from[0] - c[0]) + sweep * t;
+                [c[0] + r * cos(a), c[1] + r * sin(a)]
+            }
+        }
+    }
+}
+
+/// Where the cutter goes over each tab, as distances along the path: `count` spans of `span` mm
+/// spread evenly, none at the start (where the cutter plunges).
+fn tab_spans(segs: &[Seg], count: u32, span: f64) -> Result<Vec<(f64, f64)>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let total: f64 = segs.iter().map(|s| s.length).sum();
+    let n = f64::from(count);
+    if !(span * n < total * 0.8) {
+        return Err(MachiningError::Invalid(format!(
+            "{count} tabs of this width don't fit round a {total:.1} mm path: use fewer or narrower tabs"
+        )));
+    }
+    Ok((0..count).map(|i| {
+        let centre = total * (f64::from(i) + 0.5) / n;
+        (centre - span / 2.0, centre + span / 2.0)
+    })
+    .collect())
+}
+
+/// One pass round the path at `z`, lifting to `tab_top` over each span in `tabs`.
+fn cut_round(b: &mut Builder, segs: &[Seg], tabs: &[(f64, f64)], z: f64, tab_top: f64, feed: f64, plunge: f64) -> Result<()> {
+    let mut start = 0.0;
+    for seg in segs {
+        let end = start + seg.length;
+        // Where this piece crosses a tab's edge, in order.
+        let mut cuts: Vec<f64> = tabs.iter().flat_map(|&(a, b)| [a, b]).filter(|d| *d > start + 1e-9 && *d < end - 1e-9).collect();
+        cuts.push(end);
+        let mut from = start;
+        for to in cuts {
+            let mid = (from + to) / 2.0;
+            let on_tab = tabs.iter().any(|&(a, b)| mid > a && mid < b);
+            let height = if on_tab { tab_top } else { z };
+            // Step up onto a tab, or back down after one, where the piece starts.
+            if let Some(at) = b.at
+                && (at[2] - height).abs() > 1e-9
+            {
+                b.line([at[0], at[1], height], plunge)?;
+            }
+            let p = if to >= end { seg.to } else { seg.at(to - start) };
+            let target = [p[0], p[1], height];
+            match seg.arc {
+                None => b.line(target, feed)?,
+                Some((centre, sweep)) => {
+                    let length = (to - from).max(0.0);
+                    b.push(Move::Arc { to: target, centre, anticlockwise: sweep > 0.0, feed }, length)?;
+                }
+            }
+            from = to;
+        }
+        start = end;
+    }
+    Ok(())
+}
+
 /// The 2D contour toolpath round `profile`, from the stock top at `stock_top` down to the
 /// profile's height plus the contour's bottom offset, with `tool`'s feeds and stepdown.
 pub fn contour(profile: &Profile, c: &Contour, tool: &Tool, stock_top: f64) -> Result<Toolpath> {
@@ -161,6 +256,15 @@ pub fn contour(profile: &Profile, c: &Contour, tool: &Tool, stock_top: f64) -> R
     // round the outside (clockwise) and on its right going round an inside (anticlockwise).
     let anticlockwise = matches!((c.side, c.direction), (Side::Inside, Direction::Climb) | (Side::Outside | Side::On, Direction::Conventional));
 
+    // Tabs stand on the cut's bottom; passes below their top go over them.
+    let tab_top = bottom + c.tabs.height;
+    if c.tabs.count > 0 && tab_top >= stock_top - 1e-9 {
+        return Err(MachiningError::Invalid(format!(
+            "the tabs ({:.2} mm) are as tall as the whole cut ({depth:.2} mm): make them lower",
+            c.tabs.height
+        )));
+    }
+
     let clear = stock_top + c.clearance;
     let feed_height = stock_top + FEED_HEIGHT.min(c.clearance);
     let feed = tool.cutting.feed;
@@ -172,21 +276,14 @@ pub fn contour(profile: &Profile, c: &Contour, tool: &Tool, stock_top: f64) -> R
         }
         let vertices: Vec<_> = path.iter_vertexes().collect();
         let Some(first) = vertices.first().copied() else { continue };
+        let segs: Vec<Seg> = vertices.iter().enumerate().map(|(i, v1)| Seg::new(*v1, vertices.get(i + 1).copied().unwrap_or(first))).collect();
+        let tabs = tab_spans(&segs, c.tabs.count, c.tabs.width + tool.diameter)?;
         b.rapid([first.x, first.y, clear])?;
         b.rapid([first.x, first.y, feed_height])?;
         for &z in &depths {
             b.line([first.x, first.y, z], plunge)?;
-            for (i, v1) in vertices.iter().enumerate() {
-                let v2 = vertices.get(i + 1).copied().unwrap_or(first);
-                let to = [v2.x, v2.y, z];
-                if v1.bulge_is_zero() {
-                    b.line(to, feed)?;
-                } else {
-                    let (_, centre) = seg_arc_radius_and_center(*v1, v2);
-                    let length = seg_length(*v1, v2);
-                    b.push(Move::Arc { to, centre: [centre.x, centre.y], anticlockwise: v1.bulge > 0.0, feed }, length)?;
-                }
-            }
+            let over_tabs = if z < tab_top - 1e-9 { tabs.as_slice() } else { &[] };
+            cut_round(&mut b, &segs, over_tabs, z, tab_top, feed, plunge)?;
         }
         b.rapid([first.x, first.y, clear])?;
     }
@@ -274,6 +371,69 @@ mod tests {
         })
         .sum::<f64>()
             / 2.0
+    }
+
+    /// Cutting moves' ends at the deepest Z, and at the tab top.
+    fn heights(path: &Toolpath) -> Vec<f64> {
+        path.moves.iter().filter(|m| !matches!(m, Move::Rapid { .. })).map(|m| m.to()[2]).collect()
+    }
+
+    #[test]
+    fn tabs_lift_the_deepest_passes_over_even_bridges() {
+        use crate::operation::Tabs;
+        let t = tool();
+        // 80 x 50 plate, 8 mm deep in 1 mm passes from a stock top at 8 to a bottom at -0.3.
+        let c = Contour { bottom_offset: -0.3, tabs: Tabs { count: 4, width: 6.0, height: 1.5 }, ..Contour::default() };
+        let path = contour(&rect(80.0, 50.0), &c, &t, 8.0).expect("toolpath");
+        let plain = contour(&rect(80.0, 50.0), &Contour { tabs: Tabs::default(), ..c.clone() }, &t, 8.0).expect("plain");
+        let tab_top = -0.3 + 1.5;
+        // Only the passes below the tab top change; each goes over every tab once.
+        let deep = path.moves.iter().filter(|m| matches!(m, Move::Line { to, .. } if (to[2] - tab_top).abs() < 1e-9)).count();
+        assert!(deep > 0);
+        let passes_below = pass_depths(8.0, -0.3, t.cutting.stepdown).expect("depths").into_iter().filter(|z| *z < tab_top - 1e-9).count();
+        assert_eq!(passes_below, 2, "passes at 0.71 and -0.3 go under the tab top 1.2");
+        // Each tab adds a step up and a step down per deep pass.
+        let steps = |p: &Toolpath| {
+            p.moves.windows(2).filter(|w| matches!(w[1], Move::Line { to, .. } if to[0] == w[0].to()[0] && to[1] == w[0].to()[1] && to[2] != w[0].to()[2])).count()
+        };
+        assert_eq!(steps(&path) - steps(&plain), 4 * 2 * passes_below);
+        // The cut never goes below the bottom, and the same XY ground is covered.
+        assert!(heights(&path).iter().all(|z| *z >= -0.3 - 1e-9));
+        assert_eq!(cut_box(&path), cut_box(&plain));
+        // The length cut over the tabs at the tab top: tab width plus the cutter's diameter each.
+        let over: f64 = path
+            .moves
+            .windows(2)
+            .filter_map(|w| match w[1] {
+                Move::Line { to, .. } if (to[2] - tab_top).abs() < 1e-9 && (w[0].to()[2] - tab_top).abs() < 1e-9 => {
+                    Some(hypot(to[0] - w[0].to()[0], to[1] - w[0].to()[1]))
+                }
+                _ => None,
+            })
+            .sum();
+        assert!((over - 4.0 * (6.0 + t.diameter) * passes_below as f64).abs() < 1e-6, "over tabs {over}");
+    }
+
+    #[test]
+    fn tabs_on_arcs_keep_the_arc_and_bad_tabs_are_refused() {
+        use crate::operation::Tabs;
+        let t = tool();
+        let circle = Profile { z: 0.0, vertices: vec![Vertex { x: -20.0, y: 0.0, bulge: 1.0 }, Vertex { x: 20.0, y: 0.0, bulge: 1.0 }] };
+        let c = Contour { tabs: Tabs { count: 3, ..Tabs::default() }, ..Contour::default() };
+        let path = contour(&circle, &c, &t, 5.0).expect("toolpath");
+        let r = 20.0 + t.diameter / 2.0;
+        for m in &path.moves {
+            if let Move::Arc { to, centre, .. } = m {
+                assert!((hypot(to[0] - centre[0], to[1] - centre[1]) - r).abs() < 1e-6, "split arcs stay on the circle");
+            }
+        }
+        let too_many = Contour { tabs: Tabs { count: 40, width: 6.0, height: 1.5 }, ..Contour::default() };
+        assert!(contour(&circle, &too_many, &t, 5.0).is_err(), "40 tabs don't fit round a 136 mm path");
+        let too_tall = Contour { tabs: Tabs { count: 2, width: 6.0, height: 6.0 }, ..Contour::default() };
+        assert!(contour(&circle, &too_tall, &t, 5.0).is_err());
+        for bad in [Tabs { count: 65, ..Tabs::default() }, Tabs { width: f64::NAN, ..Tabs::default() }, Tabs { height: 0.0, ..Tabs::default() }] {
+            assert!(Contour { tabs: bad, ..Contour::default() }.validate().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -382,6 +382,9 @@ struct Texts {
     bottom_offset: String,
     stock_to_leave: String,
     clearance: String,
+    tabs: String,
+    tab_width: String,
+    tab_height: String,
     post: String,
 }
 
@@ -433,6 +436,9 @@ impl Texts {
             bottom_offset: tr!(app, "ui.camcraft.bottom_offset").to_string(),
             stock_to_leave: tr!(app, "ui.camcraft.stock_to_leave").to_string(),
             clearance: tr!(app, "ui.camcraft.clearance").to_string(),
+            tabs: tr!(app, "ui.camcraft.tabs").to_string(),
+            tab_width: tr!(app, "ui.camcraft.tab_width").to_string(),
+            tab_height: tr!(app, "ui.camcraft.tab_height").to_string(),
             post: tr!(app, "cmd.machining.post").to_string(),
         }
     }
@@ -651,8 +657,16 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     track(length_row(ui, &text.bottom_offset, &mut c.bottom_offset, -1000.0..=1000.0));
     track(length_row(ui, &text.stock_to_leave, &mut c.stock_to_leave, 0.0..=100.0));
     track(length_row(ui, &text.clearance, &mut c.clearance, 0.5..=500.0));
+    track(ui_kit::row(ui, &text.tabs, |ui| {
+        let r = ui_kit::number_field(ui, &mut c.tabs.count, 0..=solidcraft_feature_machining::operation::MAX_TABS, 0.05, "");
+        (r.changed(), r.drag_stopped() || (r.changed() && !r.dragged()))
+    }));
+    if c.tabs.count > 0 {
+        track(length_row(ui, &text.tab_width, &mut c.tabs.width, 0.5..=100.0));
+        track(length_row(ui, &text.tab_height, &mut c.tabs.height, 0.1..=100.0));
+    }
     if send {
-        actions.push(edit(json!({"bottom_offset": c.bottom_offset, "stock_to_leave": c.stock_to_leave, "clearance": c.clearance})));
+        actions.push(edit(json!({"bottom_offset": c.bottom_offset, "stock_to_leave": c.stock_to_leave, "clearance": c.clearance, "tabs": c.tabs})));
     } else if changed {
         *new_draft = Some((op.id, c));
     }

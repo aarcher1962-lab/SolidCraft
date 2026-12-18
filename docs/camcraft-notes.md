@@ -58,6 +58,12 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - Time estimate uses 3000 mm/min for rapids.
   - The card draws the chosen operation's toolpath while it's open: cuts in the sketch colour, rapids thin and dim. The path is worked out again when the operation, the project or the design changes.
   - The library tool is copied into the operation; changing the operation's tool copies the new one in.
+- **Holding tabs** (after bite 5): each contour has a tab count (0, the default, for none; older projects load with none), width (6 mm) and height (1.5 mm).
+  - Tabs are spread evenly by length along the cutter's path, the first half a gap from the start, so the plunge never lands on one.
+  - Only passes below the tab top (bottom + height) change: over each tab the cutter rises to the tab top for the tab width plus the cutter's diameter, so the cutter's edge never enters the tab. Steps up and down are straight Z moves at the plunge feed; no ramps yet.
+  - Arcs split at a tab's edge stay arcs.
+  - Refused: tabs as tall as the whole cut, or more or wider tabs than fit in 80 % of the path.
+  - The card shows Holding tabs, then Tab width and Tab height once there's at least one.
 - **GRBL post** (bite 5): the card's **Post for GRBL** writes `<design>-<setup>.nc` beside the saved design (`machining.post`; `path` writes elsewhere). Maths in `feature-machining/src/post.rs`, tested on its own.
   - Header: a title and the work zero in words, then `G21 G90 G17 G94`, `G54`, and a lift to the safe height (the highest clearance) before any sideways move.
   - Coordinates are work coordinates: design minus the setup's work zero. Three decimals.

@@ -46,6 +46,44 @@ pub enum Direction {
     Conventional,
 }
 
+/// Most holding tabs on one contour.
+pub const MAX_TABS: u32 = 64;
+
+/// Holding tabs: short bridges of material left on the deepest passes so a part cut right
+/// through stays held to the stock. Spread evenly round the outline.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tabs {
+    /// How many; 0 leaves none.
+    pub count: u32,
+    /// Each tab's length along the outline (mm).
+    pub width: f64,
+    /// Each tab's height above the cut's bottom (mm).
+    pub height: f64,
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Self { count: 0, width: 6.0, height: 1.5 }
+    }
+}
+
+impl Tabs {
+    /// Refuses tabs that can't be cut.
+    pub fn validate(&self) -> Result<()> {
+        if self.count > MAX_TABS {
+            return Err(MachiningError::Invalid(format!("a contour can have at most {MAX_TABS} tabs")));
+        }
+        if !(self.width >= 0.5 && self.width <= 100.0) {
+            return Err(MachiningError::Invalid("the tab width must be between 0.5 and 100 mm".into()));
+        }
+        if !(self.height >= 0.1 && self.height <= 100.0) {
+            return Err(MachiningError::Invalid("the tab height must be between 0.1 and 100 mm".into()));
+        }
+        Ok(())
+    }
+}
+
 /// A 2D contour: follow a face's outer outline down to its height, in depth passes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,11 +98,13 @@ pub struct Contour {
     pub stock_to_leave: f64,
     /// Rapid moves run this far above the stock top (mm).
     pub clearance: f64,
+    /// Holding tabs left on the deepest passes.
+    pub tabs: Tabs,
 }
 
 impl Default for Contour {
     fn default() -> Self {
-        Self { face: FaceRef::default(), side: Side::Outside, direction: Direction::Climb, bottom_offset: 0.0, stock_to_leave: 0.0, clearance: 5.0 }
+        Self { face: FaceRef::default(), side: Side::Outside, direction: Direction::Climb, bottom_offset: 0.0, stock_to_leave: 0.0, clearance: 5.0, tabs: Tabs::default() }
     }
 }
 
@@ -80,7 +120,7 @@ impl Contour {
         if !(self.clearance >= 0.5 && self.clearance <= 500.0) {
             return Err(MachiningError::Invalid("the clearance must be between 0.5 and 500 mm".into()));
         }
-        Ok(())
+        self.tabs.validate()
     }
 }
 

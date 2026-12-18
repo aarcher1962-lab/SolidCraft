@@ -140,3 +140,41 @@ fn a_setup_posts_grbl_code_in_work_coordinates() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn holding_tabs_are_set_through_the_commands() {
+    let mut s = session();
+    s.execute("solid.box", &json!({"length": 100, "width": 60, "height": 8, "body_name": "Plate"})).expect("box");
+    s.execute("machining.setup.add", &json!({})).expect("setup");
+    let bottom = flat_face(&mut s, "Plate", -1.0);
+    let model_low = flat_low(&mut s);
+    let added = s
+        .execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "face": {"body": "Plate", "index": bottom}, "bottom_offset": -0.3, "tabs": {"count": 4}}))
+        .expect("contour");
+    let op = added["operation"].as_u64().expect("id");
+    assert_eq!(added["project"]["setups"][0]["operations"][0]["tabs"], json!({"count": 4, "width": 6.0, "height": 1.5}));
+    let tab_top = model_low - 0.3 + 1.5;
+    let at_tab_top = |path: &Value| {
+        path["preview"].as_array().expect("strokes").iter().filter(|s| s["rapid"] == false).flat_map(|s| s["points"].as_array().cloned().unwrap_or_default()).any(|p| {
+            p[2].as_f64().is_some_and(|z| (z - tab_top).abs() < 1e-9)
+        })
+    };
+    let path = s.execute("machining.toolpath", &json!({"operation": op})).expect("toolpath");
+    assert!(at_tab_top(&path), "the deep passes go over the tabs");
+
+    // Taller than the cut: refused when the toolpath is made, with the reason.
+    s.execute("machining.operation.edit", &json!({"operation": op, "tabs": {"height": 20}})).expect("stored");
+    let refused = s.execute("machining.toolpath", &json!({"operation": op})).expect_err("too tall");
+    assert!(refused.to_string().contains("tabs"), "{refused}");
+    // Out of range: refused, changing nothing.
+    assert!(s.execute("machining.operation.edit", &json!({"operation": op, "tabs": {"count": 1000}})).is_err());
+    s.execute("machining.operation.edit", &json!({"operation": op, "tabs": {"count": 0, "height": 1.5}})).expect("no tabs");
+    let path = s.execute("machining.toolpath", &json!({"operation": op})).expect("toolpath");
+    assert!(!at_tab_top(&path), "no tabs, no bridges");
+}
+
+/// The model's lowest Z.
+fn flat_low(s: &mut Session) -> f64 {
+    let p = s.execute("machining.project", &json!({})).expect("project");
+    p["model_box"]["min"][2].as_f64().expect("min z")
+}
