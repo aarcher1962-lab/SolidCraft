@@ -16,6 +16,7 @@ use solidcraft_feature_machining::{Bounds, Operation, Project, Stock, WorkOrigin
 
 pub mod geometry;
 pub mod ops;
+pub mod post;
 pub mod store;
 pub mod tools;
 
@@ -32,6 +33,7 @@ const OPERATION_ADD_CONTRACT: TypedContract<ops::AddParams> = TypedContract::new
 const OPERATION_EDIT_CONTRACT: TypedContract<ops::EditParams> = TypedContract::new();
 const OPERATION_REMOVE_CONTRACT: TypedContract<ops::RemoveParams> = TypedContract::new();
 const TOOLPATH_CONTRACT: TypedContract<ops::ToolpathParams> = TypedContract::new();
+const POST_CONTRACT: TypedContract<post::PostParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.project", "CamCraft Project", solidcraft_engine::checked!("machining.project", project))
@@ -153,6 +155,18 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "operation (id), moves? (bool: every G0/G1/G2/G3 move too) → passes, cut_length, rapid_length (mm), minutes (estimate), \
              preview (strokes {rapid, points} in design coordinates), moves?. Worked out from the model as it is now",
+        ),
+    CommandSpec::new("machining.post", "Post for GRBL", solidcraft_engine::checked!("machining.post", post::post))
+        .icon("export")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&POST_CONTRACT)
+        .output(output_schema_for::<post::PostReport>)
+        .params(
+            "setup (id), path? (file to write; default `<design>-<setup>.nc` beside the saved design), text? (also return the program) \
+             → file, lines, operations, tool_changes, minutes, text?. G-code for GRBL 1.1f in the setup's work coordinates: \
+             no M6 (a new cutter pauses with M0), no canned cycles, G2/G3 arcs",
         ),
 ];
 
@@ -377,6 +391,10 @@ fn setup_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let stock: Option<Stock> = field(CMD, p, "stock")?;
     let origin: Option<WorkOrigin> = field(CMD, p, "origin")?;
     let model = model_bounds(s);
+    // A stock that can't hold the model (a fixed block too small) is refused, changing nothing.
+    if let (Some(stock), Some(_)) = (&stock, model) {
+        stock.place(model).map_err(|e| bad(CMD, e.to_string()))?;
+    }
     let ((), entry) =
         store::edit(s, CMD, |project: &mut Project| project.edit_setup(setup, name.as_deref(), stock, origin).map_err(|e| bad(CMD, e.to_string())))?;
     reply(CMD, SetupChanged { setup, project: report(&entry, model) })

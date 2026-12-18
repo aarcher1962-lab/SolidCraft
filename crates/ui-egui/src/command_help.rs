@@ -154,6 +154,7 @@ pub const DOCUMENTED: &[&str] = &[
     "machining.operation.add",
     "machining.operation.edit",
     "machining.operation.remove",
+    "machining.post",
     "machining.project",
     "machining.save",
     "machining.setup.add",

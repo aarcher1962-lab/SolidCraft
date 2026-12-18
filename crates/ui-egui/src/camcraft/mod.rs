@@ -64,6 +64,8 @@ pub struct CamCraft {
     op_draft: Option<(u32, Contour)>,
     /// The chosen operation's toolpath, for the summary line and the drawing.
     path: Option<PathView>,
+    /// What the last post wrote, worded for the card.
+    posted: Option<String>,
 }
 
 /// A toolpath as the card keeps it: what it was made for, its strokes and its summary.
@@ -122,6 +124,7 @@ fn run(app: &mut SolveApp, id: &str, params: &Value) {
                 app.camcraft.operation = Some(op);
             }
             app.camcraft.path = None;
+            app.camcraft.posted = None;
             app.camcraft.report = Some(reply.get("project").cloned().unwrap_or(reply));
             app.camcraft.reported_for = Some((app.session.uid, app.session.revision));
         }
@@ -130,6 +133,32 @@ fn run(app: &mut SolveApp, id: &str, params: &Value) {
             app.set_status(text.clone(), true);
             app.camcraft.error = Some(text);
             refresh(app);
+        }
+    }
+}
+
+/// Writes the setup's GRBL program beside the design, and says where.
+fn post(app: &mut SolveApp, setup: u32) {
+    match app.session.execute("machining.post", &json!({"setup": setup})) {
+        Ok(reply) => {
+            let file = reply.get("file").and_then(Value::as_str).unwrap_or_default();
+            let lines = reply.get("lines").and_then(Value::as_u64).unwrap_or(0);
+            let minutes = reply.get("minutes").and_then(Value::as_f64).unwrap_or(0.0);
+            let changes = reply.get("tool_changes").and_then(Value::as_u64).unwrap_or(0);
+            let mut text = tr!(app, "ui.camcraft.posted", file = file, lines = &lines.to_string(), minutes = &format!("{minutes:.1}")).to_string();
+            if changes > 0 {
+                text.push(' ');
+                text.push_str(&tr!(app, "ui.camcraft.posted_changes", count = &changes.to_string()));
+            }
+            app.set_status(text.clone(), false);
+            app.camcraft.error = None;
+            app.camcraft.posted = Some(text);
+        }
+        Err(e) => {
+            let text = plain_error(&e);
+            app.set_status(text.clone(), true);
+            app.camcraft.error = Some(text);
+            app.camcraft.posted = None;
         }
     }
 }
@@ -193,6 +222,8 @@ enum Action {
     Run(&'static str, Value),
     Select(u32),
     SelectOperation(u32),
+    /// Posts the setup for GRBL.
+    Post(u32),
     /// A refusal the card words itself.
     Refuse(String),
 }
@@ -244,6 +275,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         Err(e) => Err(e.clone()),
     });
     let op_draft = app.camcraft.op_draft.clone();
+    let posted = app.camcraft.posted.clone();
     let mut new_op_draft = op_draft.clone();
     let error = app.camcraft.error.clone();
     let draft = app.camcraft.draft;
@@ -277,7 +309,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             setup_fields(ui, &text, setup, &lines, draft, &mut new_draft, &mut actions);
         }
         if let Some(setup) = &setup {
-            let view = OpsView { setup, op: op.as_ref(), library: &library, summary: summary.as_ref(), draft: op_draft.as_ref() };
+            let view = OpsView { setup, op: op.as_ref(), library: &library, summary: summary.as_ref(), draft: op_draft.as_ref(), posted: posted.as_deref() };
             operation_fields(ui, &text, &view, &mut new_op_draft, &mut actions);
         }
         if let Some(error) = &error {
@@ -303,6 +335,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 run(app, id, &params);
             }
             Action::Refuse(text) => app.camcraft.error = Some(text),
+            Action::Post(setup) => post(app, setup),
         }
     }
     if closed {
@@ -349,6 +382,7 @@ struct Texts {
     bottom_offset: String,
     stock_to_leave: String,
     clearance: String,
+    post: String,
 }
 
 impl Texts {
@@ -399,6 +433,7 @@ impl Texts {
             bottom_offset: tr!(app, "ui.camcraft.bottom_offset").to_string(),
             stock_to_leave: tr!(app, "ui.camcraft.stock_to_leave").to_string(),
             clearance: tr!(app, "ui.camcraft.clearance").to_string(),
+            post: tr!(app, "cmd.machining.post").to_string(),
         }
     }
 }
@@ -536,6 +571,8 @@ struct OpsView<'a> {
     /// The toolpath's summary line, or why there is none.
     summary: Option<&'a Result<String, String>>,
     draft: Option<&'a (u32, Contour)>,
+    /// What the last post wrote.
+    posted: Option<&'a str>,
 }
 
 /// The setup's operations: the list, New Contour, and the chosen operation's settings.
@@ -627,6 +664,12 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
             ui_kit::text(ui, why, ui_kit::Text::Error("camcraft_path_problem"));
         }
         None => {}
+    }
+    if ui_kit::button(ui, text.post.as_str(), ui_kit::Button::Small).clicked() {
+        actions.push(Action::Post(setup.id));
+    }
+    if let Some(posted) = view.posted {
+        ui_kit::text(ui, posted, ui_kit::Text::Note("camcraft_posted"));
     }
 }
 

@@ -94,6 +94,11 @@ fn a_new_contour_shows_its_summary_and_draws_its_toolpath() {
     assert!(path.strokes.iter().any(|(rapid, _)| !rapid), "cuts to draw");
     assert!(matches!(path.summary, Ok((passes, cut, _)) if passes > 0 && cut > 0.0));
 
+    // Posting needs a folder: an unsaved design is refused in plain words.
+    post(&mut h.app, 1);
+    assert!(h.app.camcraft.error.as_deref().is_some_and(|e| e.starts_with("save the design first")), "{:?}", h.app.camcraft.error);
+    assert!(h.app.camcraft.posted.is_none());
+
     // A tool too big for the outline: the card says why instead of drawing.
     let op = h.app.camcraft.operation;
     run(&mut h.app, "machining.operation.edit", &json!({"operation": op, "side": "inside", "stock_to_leave": 40}));

@@ -100,3 +100,43 @@ fn faces_that_cannot_be_contoured_are_refused() {
     let e = s.execute("machining.operation.add", &json!({"setup": 1, "tool": 999, "face": {"body": "Disc", "index": top}})).expect_err("no tool");
     assert!(e.to_string().contains("999"), "{e}");
 }
+
+#[test]
+fn a_setup_posts_grbl_code_in_work_coordinates() {
+    let mut s = session();
+    s.execute("solid.box", &json!({"length": 100, "width": 60, "height": 8, "body_name": "Plate"})).expect("box");
+    s.execute("machining.setup.add", &json!({})).expect("setup");
+    let unsaved = s.execute("machining.post", &json!({"setup": 1})).expect_err("nothing to post yet");
+    assert!(unsaved.to_string().contains("no operations"), "{unsaved}");
+    let bottom = flat_face(&mut s, "Plate", -1.0);
+    s.execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "face": {"body": "Plate", "index": bottom}, "bottom_offset": -0.3})).expect("contour");
+    let refused = s.execute("machining.post", &json!({"setup": 1})).expect_err("an unsaved design has no folder");
+    assert!(refused.to_string().contains("save the design first"), "{refused}");
+
+    let dir = std::env::temp_dir().join(format!("camcraft-post-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let file = dir.join("plate.nc");
+    let posted = s.execute("machining.post", &json!({"setup": 1, "path": file.to_string_lossy(), "text": true})).expect("posted");
+    let text = std::fs::read_to_string(&file).expect("written");
+    assert_eq!(posted["text"].as_str(), Some(text.as_str()));
+    assert_eq!(posted["operations"], 1);
+    assert_eq!(posted["tool_changes"], 0);
+    assert!(text.contains("G21 G90 G17 G94\nG54\n"), "{text}");
+    assert!(text.trim_end().ends_with("M5\nM30"));
+    assert!(!text.lines().any(|l| l.starts_with("M6") || l.starts_with("G8")), "GRBL has no tool changer or canned cycles");
+    // Zero is on the stock top (1 mm above the plate); the deepest cut is 0.3 mm under the plate.
+    let lowest = text
+        .lines()
+        .filter(|l| l.starts_with("G1"))
+        .filter_map(|l| l.split_whitespace().find_map(|w| w.strip_prefix('Z')).and_then(|v| v.parse::<f64>().ok()))
+        .fold(f64::INFINITY, f64::min);
+    assert!((lowest - -9.3).abs() < 1e-9, "lowest Z {lowest}");
+    // Front-left zero: every cut is at X, Y > 0 (the stock's 2 mm side margin is wider than the cutter's radius).
+    for l in text.lines().filter(|l| l.starts_with("G1") || l.starts_with("G2 ") || l.starts_with("G3 ")) {
+        for w in l.split_whitespace().filter(|w| w.starts_with('X') || w.starts_with('Y')) {
+            let v: f64 = w[1..].parse().expect("number");
+            assert!(v > 0.0, "{l}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

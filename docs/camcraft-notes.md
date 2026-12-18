@@ -58,6 +58,15 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - Time estimate uses 3000 mm/min for rapids.
   - The card draws the chosen operation's toolpath while it's open: cuts in the sketch colour, rapids thin and dim. The path is worked out again when the operation, the project or the design changes.
   - The library tool is copied into the operation; changing the operation's tool copies the new one in.
+- **GRBL post** (bite 5): the card's **Post for GRBL** writes `<design>-<setup>.nc` beside the saved design (`machining.post`; `path` writes elsewhere). Maths in `feature-machining/src/post.rs`, tested on its own.
+  - Header: a title and the work zero in words, then `G21 G90 G17 G94`, `G54`, and a lift to the safe height (the highest clearance) before any sideways move.
+  - Coordinates are work coordinates: design minus the setup's work zero. Three decimals.
+  - `M3 S<rpm>` then a 3 s dwell (`G4 P3`) whenever the speed changes; `M5`, `M30` at the end.
+  - A different cutter (not just different feeds) stops the spindle, lifts, and pauses with `M0` and a comment to fit the cutter and zero Z again. No `M6`, no `T` words, no canned cycles.
+  - Rapids never move sideways and down together: a climbing rapid moves Z first, a descending one Z last.
+  - Arcs are `G2`/`G3` with `I`/`J` from the start. An arc whose radii differ by over 0.002 mm, or shorter than 0.01 mm, is written as `G1` (GRBL refuses the first and reads the second as a whole circle).
+  - Lines stay under GRBL's 80 characters; comments are plain ASCII without brackets.
+  - Bite 2's "a fixed block smaller than the model is refused" was not enforced on edit; `machining.setup.edit` now checks it.
 - **Sidecar format 3** adds `operations` per setup. Setups and operations share one id sequence. Format 2 files load with no operations.
 
 ## Bites
@@ -65,7 +74,7 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 2. Setup: stock and work origin. *(done)*
 3. Tool library. *(done)*
 4. 2D Contour with toolpath preview. *(done)*
-5. GRBL post (first air cut).
+5. GRBL post (first air cut). *(done)*
 6. Pocket. 7. Drilling/boring. 8. Adaptive clearing. 9. Simulation.
 
 ## Build notes

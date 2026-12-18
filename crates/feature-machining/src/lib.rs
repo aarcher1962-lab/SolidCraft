@@ -6,12 +6,14 @@
 //! - [`setup`]: a setup's stock and work origin, placed around the model.
 //! - [`tools`]: the tool library, with starting feeds and speeds.
 //! - [`operation`]: what a setup cuts (a 2D contour so far), each with a copy of its tool.
+//! - [`post`]: the GRBL 1.1f post, toolpaths to G-code in work coordinates.
 //! - [`profile`] and [`toolpath`]: a face's outline and the moves that cut it, offset with
 //!   `cavalier_contours` (already a SolidCraft dependency, used by import).
 //!
 //! Every function here takes hostile input: a refusal is a [`MachiningError`], never a panic.
 
 pub mod operation;
+pub mod post;
 pub mod profile;
 pub mod project;
 pub mod setup;

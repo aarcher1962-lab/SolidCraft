@@ -116,6 +116,13 @@ pub struct ToolpathReport {
     pub moves: Option<Vec<Move>>,
 }
 
+/// An operation's toolpath from the model as it is now, below a stock top at `stock_top`.
+pub(crate) fn compute(s: &mut Session, cmd: &str, op: &Operation, stock_top: f64) -> Result<toolpath::Toolpath> {
+    let Kind::Contour(c) = &op.kind;
+    let profile = geometry::face_profile(s, cmd, &c.face)?;
+    toolpath::contour(&profile, c, &op.tool, stock_top).map_err(|e| bad(cmd, format!("{}: {e}", op.name)))
+}
+
 fn contour_of(op: &mut Operation) -> &mut Contour {
     match &mut op.kind {
         Kind::Contour(c) => c,
@@ -209,9 +216,7 @@ pub(crate) fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     let model = model_bounds(s);
     let stock = setup.stock.place(model).map_err(|e| bad(CMD, format!("the setup's stock can't be placed: {e}")))?;
-    let Kind::Contour(c) = &op.kind;
-    let profile = geometry::face_profile(s, CMD, &c.face)?;
-    let path = toolpath::contour(&profile, c, &op.tool, stock.max[2]).map_err(|e| bad(CMD, e.to_string()))?;
+    let path = compute(s, CMD, &op, stock.max[2])?;
     let preview = toolpath::preview(&path, 0.05).into_iter().map(|(rapid, points)| Stroke { rapid, points }).collect();
     reply(
         CMD,
