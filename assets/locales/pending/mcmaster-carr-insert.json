@@ -7,7 +7,8 @@
     "ui.mcmaster.hint": "Open a part's product detail, choose 3-D STEP and click Save to insert it.",
     "ui.mcmaster.loading": "Loading McMaster-Carr…",
     "ui.mcmaster.not_step": "That file is not a STEP model. Choose 3-D STEP, then click Save.",
-    "ui.mcmaster.opened_in_browser": "McMaster-Carr opened in your browser. Save a part's STEP model there, then insert it with Insert STEP."
+    "ui.mcmaster.opened_in_browser": "McMaster-Carr opened in your browser. Save a part's STEP model there, then insert it with Insert STEP.",
+    "McMaster": "McMaster"
   },
   "ar": {
     "cmd.parts.mcmaster": "إدراج مكوّن من McMaster-Carr",

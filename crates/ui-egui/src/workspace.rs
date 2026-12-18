@@ -17,6 +17,10 @@ pub fn render_tab(tab: &str) -> bool {
 
 /// A tab's registry name in normal word casing: "SHEET METAL" → "Sheet Metal".
 pub fn word_cased(name: &str) -> String {
+    // A product name keeps its own casing (fork-only).
+    if name == crate::camcraft::TAB {
+        return crate::camcraft::TAB_LABEL.to_string();
+    }
     name.split_whitespace()
         .map(|word| {
             let lower = word.to_lowercase();
@@ -30,14 +34,11 @@ pub fn word_cased(name: &str) -> String {
 /// A ribbon tab's name as the ribbon shows it, in the current language: "SHEET METAL" reads
 /// "Sheet Metal", or "Blech" in German. A partial catalog may translate only the word-cased name.
 pub fn tab_name(tab: &str) -> String {
-    if tab == crate::camcraft::TAB {
-        return crate::camcraft::TAB_LABEL.to_string();
-    }
     let cased = word_cased(solidcraft_ui_text::tr_label(tab_label(tab)));
     solidcraft_ui_text::tr_label(&cased).to_string()
 }
 
-pub const TABS: &[&str] = &["MODEL", "SURFACE", "ASSEMBLE", "INSERT", "INSPECT", "ANNOTATE", "MANAGE", "VIEW", crate::camcraft::TAB];
+pub const TABS: &[&str] = &["MODEL", "SURFACE", "ASSEMBLE", "INSERT", "INSPECT", "ANNOTATE", "MANAGE", "VIEW"];
 
 /// The contextual tab Assemble mode opens while it runs, as a sketch opens SKETCH.
 pub const ASSEMBLE_MODE_TAB: &str = "ASSEMBLE MODE";
@@ -1294,6 +1295,7 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("parameters.graph", "Param. Graph"),
     ("parts.fastener", "Fastener"),
     ("parts.library", "Parts"),
+    ("parts.mcmaster", "McMaster"),
     ("parts.resize", "Resize Part"),
     ("pulley.insert", "Pulley"),
     ("plastic.assign_rule", "Assign Rule"),
@@ -1328,6 +1330,9 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("timeline.dependents", "Dependents"),
     ("view.apply", "Restore View"),
     ("view.save", "Save View"),
+    // CamCraft (fork-only)
+    ("machining.project", "Project"),
+    ("machining.save", "Save"),
 ];
 
 pub fn ribbon_button_label(command: &CommandSpec) -> &str {
@@ -1535,8 +1540,11 @@ pub struct SpecialtyTab {
     pub icon: &'static str,
 }
 
-pub const SPECIALTY_TABS: &[SpecialtyTab] =
-    &[SpecialtyTab { tab: "SHEET METAL", icon: "sheet" }, SpecialtyTab { tab: "WELDMENTS", icon: "frame_member" }];
+pub const SPECIALTY_TABS: &[SpecialtyTab] = &[
+    SpecialtyTab { tab: "SHEET METAL", icon: "sheet" },
+    SpecialtyTab { tab: "WELDMENTS", icon: "frame_member" },
+    SpecialtyTab { tab: crate::camcraft::TAB, icon: "list" },
+];
 
 /// A tab's row in the toolbar menu: the icon of the command that leads the tab (Model › Create ›
 /// Extrude, Inspect › Measure, View › Views and so on).
@@ -2344,7 +2352,7 @@ mod tests {
         type Slots = fn(&Tokens) -> [egui::Color32; 3];
         let main: Slots = |t| [t.accent, t.selected_ink, t.accent_soft];
         let render: Slots = |t| [t.render_fill, t.render_ink, t.render_soft];
-        let tabs: [(&str, Slots, Option<&str>); 18] = [
+        let tabs: [(&str, Slots, Option<&str>); 19] = [
             ("MODEL", main, None),
             ("SKETCH", |t| [t.sketch_accent, t.sketch_ink, t.sketch_soft], Some("sketch")),
             ("SURFACE", |t| [t.surface_fill, t.surface_ink, t.surface_soft], Some("surface")),
@@ -2359,6 +2367,7 @@ mod tests {
             ("ANNOTATE", main, None),
             ("MANAGE", main, None),
             ("VIEW", main, None),
+            (crate::camcraft::TAB, main, None),
             ("RENDER", render, None),
             ("RENDER APPEARANCE", render, None),
             ("RENDER SCENE", render, None),
@@ -2962,7 +2971,7 @@ mod tests {
         let rows: Vec<_> = crate::toolbar_custom::toolbar_items(&h.app).into_iter().filter(|i| i.id == "ui.toolbarTab").collect();
         assert_eq!(
             rows.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
-            ["Model", "Surface", "Assemble", "Insert", "Inspect", "Annotate", "Manage", "View", "Sheet Metal", "Weldments"]
+            ["Model", "Surface", "Assemble", "Insert", "Inspect", "Annotate", "Manage", "View", "Sheet Metal", "Weldments", "CamCraft"]
         );
         assert!(rows.iter().all(|i| i.shortcut == "current"), "all existing tabs stay on by default");
         h.step(&json!({"click":{"handle":"ribbon:add_tab"}})).unwrap();

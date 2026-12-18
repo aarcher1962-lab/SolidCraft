@@ -12,6 +12,10 @@
     "ui.camcraft.not_written": "Not written to {file} yet.",
     "ui.camcraft.operations": "Operations",
     "ui.camcraft.save_design_first": "Save the design to keep its CamCraft project beside it.",
-    "ui.camcraft.setups": "Setups"
+    "ui.camcraft.setups": "Setups",
+    "CAMCRAFT": "CAMCRAFT",
+    "CamCraft": "CamCraft",
+    "Project": "Project",
+    "Save": "Save"
   }
 }

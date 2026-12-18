@@ -18,6 +18,16 @@ pub const TAB_LABEL: &str = "CamCraft";
 /// Commands that open the CamCraft card when started from the ribbon (a program gets data).
 pub const OPENS_CARD: &[&str] = &["machining.project", "machining.save", "machining.setup.add"];
 
+/// Fork-only messages kept in English alone: the translation checks skip them (other languages
+/// fall back to English). CamCraft's own keys, and the fork's compact ribbon labels.
+const ENGLISH_ONLY_PREFIXES: &[&str] = &["cmd.machining.", "help.machining.", "ui.camcraft."];
+const ENGLISH_ONLY_KEYS: &[&str] = &["CAMCRAFT", "CamCraft", "McMaster", "Project", "Save"];
+
+/// Whether `key` is a fork-only message that has no translations by design.
+pub fn english_only(key: &str) -> bool {
+    ENGLISH_ONLY_PREFIXES.iter().any(|p| key.starts_with(p)) || ENGLISH_ONLY_KEYS.contains(&key)
+}
+
 /// The card's state, kept on the app.
 #[derive(Default)]
 pub struct CamCraft {

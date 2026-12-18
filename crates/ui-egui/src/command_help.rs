@@ -596,7 +596,7 @@ mod tests {
         let english = catalog(include_str!(concat!(env!("OUT_DIR"), "/locales/en.json")));
         for source in [include_str!(concat!(env!("OUT_DIR"), "/locales/ja.json")), include_str!(concat!(env!("OUT_DIR"), "/locales/zh.json"))] {
             let other = catalog(source);
-            for (key, text) in english.iter().filter(|(k, _)| k.starts_with("help.")) {
+            for (key, text) in english.iter().filter(|(k, _)| k.starts_with("help.") && !crate::camcraft::english_only(k)) {
                 let translated = other.get(key).unwrap_or_else(|| panic!("{key} missing"));
                 assert!(!translated.trim().is_empty());
                 // The messages carry no placeholders; if one is added, both sides must agree.
