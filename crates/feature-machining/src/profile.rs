@@ -1,0 +1,121 @@
+//! A closed outline in a horizontal plane: lines and circular arcs, as the model's exact edges
+//! give them. Toolpaths are offsets of it.
+
+use cavalier_contours::polyline::{PlineCreation, PlineSource, PlineSourceMut, Polyline};
+use serde::{Deserialize, Serialize};
+
+use crate::{MachiningError, Result};
+
+/// Most vertices an outline may have. Model faces have far fewer; this bounds hostile input.
+pub const MAX_VERTICES: usize = 100_000;
+
+/// Largest coordinate accepted (mm): a 6040 is 600 mm long; this leaves room for any router.
+pub const MAX_COORD: f64 = 100_000.0;
+
+/// A vertex of an outline: where a segment starts, and its bulge (`tan(sweep / 4)`: 0 for a
+/// line, positive for an anticlockwise arc, negative for a clockwise one).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Vertex {
+    pub x: f64,
+    pub y: f64,
+    pub bulge: f64,
+}
+
+/// A closed outline at height `z`: each vertex's segment runs to the next, the last back to
+/// the first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub z: f64,
+    pub vertices: Vec<Vertex>,
+}
+
+impl Profile {
+    /// Refuses an outline that is too small, too big, not finite, or encloses no area.
+    pub fn validate(&self) -> Result<()> {
+        if !self.z.is_finite() || self.z.abs() > MAX_COORD {
+            return Err(MachiningError::Invalid(format!("the outline's height {} is out of range", self.z)));
+        }
+        if self.vertices.len() < 2 {
+            return Err(MachiningError::Invalid("the outline needs at least two points".into()));
+        }
+        if self.vertices.len() > MAX_VERTICES {
+            return Err(MachiningError::Invalid(format!("the outline has {} points, over the limit of {MAX_VERTICES}", self.vertices.len())));
+        }
+        for v in &self.vertices {
+            let finite = v.x.is_finite() && v.y.is_finite() && v.bulge.is_finite();
+            // A bulge of 1 is a half circle; past ~1e6 the arc is a whole circle on a vanishing chord.
+            if !finite || v.x.abs() > MAX_COORD || v.y.abs() > MAX_COORD || v.bulge.abs() > 1e6 {
+                return Err(MachiningError::Invalid("the outline has a point out of range".into()));
+            }
+        }
+        if !(self.area().abs() > 1e-6) {
+            return Err(MachiningError::Invalid("the outline encloses no area".into()));
+        }
+        Ok(())
+    }
+
+    /// The signed area: positive when the outline runs anticlockwise (seen from +Z).
+    pub fn area(&self) -> f64 {
+        self.pline().area()
+    }
+
+    /// The outline as the offset library's closed polyline.
+    pub(crate) fn pline(&self) -> Polyline<f64> {
+        let mut p = Polyline::with_capacity(self.vertices.len(), true);
+        for v in &self.vertices {
+            p.add(v.x, v.y, v.bulge);
+        }
+        p
+    }
+
+    /// The same outline running anticlockwise.
+    pub(crate) fn anticlockwise_pline(&self) -> Polyline<f64> {
+        let mut p = self.pline();
+        if p.area() < 0.0 {
+            p.invert_direction_mut();
+        }
+        p
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(crate) fn rect(w: f64, h: f64) -> Profile {
+        let v = |x, y| Vertex { x, y, bulge: 0.0 };
+        Profile { z: 0.0, vertices: vec![v(0.0, 0.0), v(w, 0.0), v(w, h), v(0.0, h)] }
+    }
+
+    #[test]
+    fn a_rectangle_has_its_area_and_direction() {
+        let r = rect(80.0, 50.0);
+        assert!((r.area() - 4000.0).abs() < 1e-9);
+        let mut back = r.clone();
+        back.vertices.reverse();
+        assert!((back.area() + 4000.0).abs() < 1e-9);
+        assert!((back.anticlockwise_pline().area() - 4000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_circle_from_two_half_arcs() {
+        let c = Profile { z: 5.0, vertices: vec![Vertex { x: 10.0, y: 0.0, bulge: 1.0 }, Vertex { x: -10.0, y: 0.0, bulge: 1.0 }] };
+        assert!((c.area() - std::f64::consts::PI * 100.0).abs() < 1e-9);
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn hostile_outlines_are_refused() {
+        let v = |x, y, bulge| Vertex { x, y, bulge };
+        for bad in [
+            Profile { z: 0.0, vertices: vec![] },
+            Profile { z: 0.0, vertices: vec![v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0)] },
+            Profile { z: f64::NAN, vertices: rect(1.0, 1.0).vertices },
+            Profile { z: 0.0, vertices: vec![v(f64::INFINITY, 0.0, 0.0), v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0)] },
+            Profile { z: 0.0, vertices: vec![v(0.0, 0.0, 1e9), v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0)] },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+    }
+}

@@ -8,7 +8,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use solidcraft_feature_machining::{Bounds, OriginCorner, OriginHeight, Stock, WorkOrigin};
+use solidcraft_feature_machining::{Bounds, Contour, Direction, Kind, Operation, OriginCorner, OriginHeight, Side, Stock, WorkOrigin};
 
 use crate::{SolveApp, ui_kit};
 
@@ -58,6 +58,22 @@ pub struct CamCraft {
     tools: tools::ToolsCard,
     /// The design (session and file) last seen, so a first save or Save As writes the project too.
     seen_file: Option<(u64, Option<String>)>,
+    /// The operation the card edits.
+    operation: Option<u32>,
+    /// An operation's numbers being dragged, not yet sent.
+    op_draft: Option<(u32, Contour)>,
+    /// The chosen operation's toolpath, for the summary line and the drawing.
+    path: Option<PathView>,
+}
+
+/// A toolpath as the card keeps it: what it was made for, its strokes and its summary.
+struct PathView {
+    /// The operation and the design (session and revision) it was made for.
+    key: (u32, u64, u64),
+    /// Each stroke: a rapid move or a cut, and its points.
+    strokes: Vec<(bool, Vec<[f64; 3]>)>,
+    /// Passes, cut length and minutes; or why there is no toolpath.
+    summary: Result<(u64, f64, f64), String>,
 }
 
 impl CamCraft {
@@ -80,6 +96,8 @@ struct SetupView {
     origin_point: Option<[f64; 3]>,
     #[serde(default)]
     problem: Option<String>,
+    #[serde(default)]
+    operations: Vec<Operation>,
 }
 
 /// A ribbon command for CamCraft: runs it and opens the card on the result.
@@ -100,6 +118,10 @@ fn run(app: &mut SolveApp, id: &str, params: &Value) {
             if let Some(setup) = reply.get("setup").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) {
                 app.camcraft.selected = Some(setup);
             }
+            if let Some(op) = reply.get("operation").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) {
+                app.camcraft.operation = Some(op);
+            }
+            app.camcraft.path = None;
             app.camcraft.report = Some(reply.get("project").cloned().unwrap_or(reply));
             app.camcraft.reported_for = Some((app.session.uid, app.session.revision));
         }
@@ -170,6 +192,9 @@ fn chosen(app: &SolveApp, all: &[SetupView]) -> Option<SetupView> {
 enum Action {
     Run(&'static str, Value),
     Select(u32),
+    SelectOperation(u32),
+    /// A refusal the card words itself.
+    Refuse(String),
 }
 
 /// `mm` with two decimals, trailing zeros dropped.
@@ -209,6 +234,17 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         .and_then(|s| s.origin_point)
         .map(|[x, y, z]| tr!(app, "ui.camcraft.origin_at", x = &mm(x), y = &mm(y), z = &mm(z)).to_string());
     let lines = (stock_line, origin_line);
+    let op = setup.as_ref().and_then(|s| chosen_operation(app, s));
+    let library = if setup.is_some() { tools::library(app) } else { Vec::new() };
+    if let Some(op) = &op {
+        ensure_path(app, op.id);
+    }
+    let summary = app.camcraft.path.as_ref().map(|p| match &p.summary {
+        Ok((passes, cut, minutes)) => Ok(tr!(app, "ui.camcraft.path_summary", passes = &passes.to_string(), length = &mm(*cut), minutes = &format!("{minutes:.1}")).to_string()),
+        Err(e) => Err(e.clone()),
+    });
+    let op_draft = app.camcraft.op_draft.clone();
+    let mut new_op_draft = op_draft.clone();
     let error = app.camcraft.error.clone();
     let draft = app.camcraft.draft;
     let mut actions: Vec<Action> = Vec::new();
@@ -240,29 +276,39 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         if let Some(setup) = &setup {
             setup_fields(ui, &text, setup, &lines, draft, &mut new_draft, &mut actions);
         }
-        ui_kit::text(ui, &text.operations, ui_kit::Text::Heading("camcraft_operations"));
-        ui_kit::text(ui, &text.no_operations, ui_kit::Text::Note("camcraft_no_operations"));
+        if let Some(setup) = &setup {
+            let view = OpsView { setup, op: op.as_ref(), library: &library, summary: summary.as_ref(), draft: op_draft.as_ref() };
+            operation_fields(ui, &text, &view, &mut new_op_draft, &mut actions);
+        }
         if let Some(error) = &error {
             ui_kit::text(ui, error, ui_kit::Text::Error("camcraft_error"));
         }
         ui_kit::text(ui, &kept, ui_kit::Text::Note("camcraft_kept"));
     });
     app.camcraft.draft = new_draft;
+    app.camcraft.op_draft = new_op_draft;
     for action in actions {
         match action {
             Action::Select(id) => {
                 app.camcraft.selected = Some(id);
                 app.camcraft.draft = None;
             }
+            Action::SelectOperation(id) => {
+                app.camcraft.operation = Some(id);
+                app.camcraft.op_draft = None;
+            }
             Action::Run(id, params) => {
                 app.camcraft.draft = None;
+                app.camcraft.op_draft = None;
                 run(app, id, &params);
             }
+            Action::Refuse(text) => app.camcraft.error = Some(text),
         }
     }
     if closed {
         app.camcraft.open = false;
         app.camcraft.draft = None;
+        app.camcraft.op_draft = None;
     }
 }
 
@@ -290,6 +336,19 @@ struct Texts {
     corners: [String; 5],
     height: String,
     heights: [String; 2],
+    operation: String,
+    new_contour: String,
+    remove_operation: String,
+    tool: String,
+    no_tools: String,
+    pick_face: String,
+    cut_side: String,
+    sides: [String; 3],
+    direction: String,
+    directions: [String; 2],
+    bottom_offset: String,
+    stock_to_leave: String,
+    clearance: String,
 }
 
 impl Texts {
@@ -323,6 +382,23 @@ impl Texts {
             ],
             height: tr!(app, "ui.camcraft.origin_height").to_string(),
             heights: [tr!(app, "ui.camcraft.stock_top").to_string(), tr!(app, "ui.camcraft.stock_bottom").to_string()],
+            operation: tr!(app, "ui.camcraft.operation").to_string(),
+            new_contour: tr!(app, "cmd.machining.operation.add").to_string(),
+            remove_operation: tr!(app, "cmd.machining.operation.remove").to_string(),
+            tool: tr!(app, "ui.camcraft.tool").to_string(),
+            no_tools: tr!(app, "ui.camcraft.library_empty").to_string(),
+            pick_face: tr!(app, "ui.camcraft.pick_face").to_string(),
+            cut_side: tr!(app, "ui.camcraft.cut_side").to_string(),
+            sides: [
+                tr!(app, "ui.camcraft.outside").to_string(),
+                tr!(app, "ui.camcraft.inside").to_string(),
+                tr!(app, "ui.camcraft.on_line").to_string(),
+            ],
+            direction: tr!(app, "ui.camcraft.direction").to_string(),
+            directions: [tr!(app, "ui.camcraft.climb").to_string(), tr!(app, "ui.camcraft.conventional").to_string()],
+            bottom_offset: tr!(app, "ui.camcraft.bottom_offset").to_string(),
+            stock_to_leave: tr!(app, "ui.camcraft.stock_to_leave").to_string(),
+            clearance: tr!(app, "ui.camcraft.clearance").to_string(),
         }
     }
 }
@@ -411,6 +487,149 @@ fn setup_fields(
     }
 }
 
+/// The sides and directions in the order the card lists them.
+const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
+const DIRECTIONS: [Direction; 2] = [Direction::Climb, Direction::Conventional];
+
+/// The operation the card edits: the chosen one in this setup, else the setup's first.
+fn chosen_operation(app: &SolveApp, setup: &SetupView) -> Option<Operation> {
+    let wanted = app.camcraft.operation;
+    setup.operations.iter().find(|o| Some(o.id) == wanted).or_else(|| setup.operations.first()).cloned()
+}
+
+/// Makes the operation's toolpath again when the operation, the project or the design changed.
+fn ensure_path(app: &mut SolveApp, operation: u32) {
+    let key = (operation, app.session.uid, app.session.revision);
+    if app.camcraft.path.as_ref().is_some_and(|p| p.key == key) {
+        return;
+    }
+    let view = match app.session.execute("machining.toolpath", &json!({"operation": operation})) {
+        Ok(reply) => read_path(key, &reply),
+        Err(e) => PathView { key, strokes: Vec::new(), summary: Err(plain_error(&e)) },
+    };
+    app.camcraft.path = Some(view);
+}
+
+/// A `machining.toolpath` reply as the card keeps it; a stroke it can't read is left out.
+fn read_path(key: (u32, u64, u64), reply: &Value) -> PathView {
+    #[derive(Deserialize)]
+    struct Stroke {
+        rapid: bool,
+        points: Vec<[f64; 3]>,
+    }
+    let strokes = reply
+        .get("preview")
+        .and_then(Value::as_array)
+        .map(|all| all.iter().filter_map(|v| serde_json::from_value::<Stroke>(v.clone()).ok()).map(|s| (s.rapid, s.points)).collect())
+        .unwrap_or_default();
+    let number = |k: &str| reply.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let passes = reply.get("passes").and_then(Value::as_u64).unwrap_or(0);
+    PathView { key, strokes, summary: Ok((passes, number("cut_length"), number("minutes"))) }
+}
+
+/// What the operations section shows.
+struct OpsView<'a> {
+    setup: &'a SetupView,
+    op: Option<&'a Operation>,
+    /// The library's tools: id and name.
+    library: &'a [(u32, String)],
+    /// The toolpath's summary line, or why there is none.
+    summary: Option<&'a Result<String, String>>,
+    draft: Option<&'a (u32, Contour)>,
+}
+
+/// The setup's operations: the list, New Contour, and the chosen operation's settings.
+fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: &mut Option<(u32, Contour)>, actions: &mut Vec<Action>) {
+    let setup = view.setup;
+    ui_kit::text(ui, &text.operations, ui_kit::Text::Heading("camcraft_operations"));
+    if let Some(op) = view.op {
+        let names: Vec<&str> = setup.operations.iter().map(|o| o.name.as_str()).collect();
+        let mut index = setup.operations.iter().position(|o| o.id == op.id).unwrap_or(0);
+        if ui_kit::choice_row(ui, &text.operation, "camcraft_operation", &mut index, &names).changed()
+            && let Some(o) = setup.operations.get(index)
+        {
+            actions.push(Action::SelectOperation(o.id));
+        }
+    } else {
+        ui_kit::text(ui, &text.no_operations, ui_kit::Text::Note("camcraft_no_operations"));
+        ui_kit::text(ui, &text.pick_face, ui_kit::Text::Note("camcraft_pick_face"));
+    }
+    ui.horizontal(|ui| {
+        if ui_kit::button(ui, text.new_contour.as_str(), ui_kit::Button::Small).clicked() {
+            // The new contour cuts with the chosen operation's tool, else the library's first.
+            let tool = view.op.map(|o| o.tool.id).filter(|id| view.library.iter().any(|(t, _)| t == id)).or_else(|| view.library.first().map(|(t, _)| *t));
+            actions.push(match tool {
+                Some(tool) => Action::Run("machining.operation.add", json!({"setup": setup.id, "tool": tool})),
+                None => Action::Refuse(text.no_tools.clone()),
+            });
+        }
+        if let Some(op) = view.op
+            && ui_kit::button(ui, text.remove_operation.as_str(), ui_kit::Button::Small).clicked()
+        {
+            actions.push(Action::Run("machining.operation.remove", json!({"operation": op.id})));
+        }
+    });
+    let Some(op) = view.op else {
+        return;
+    };
+    let Kind::Contour(saved) = &op.kind;
+    let edit = |changes: Value| {
+        let mut params = json!({"operation": op.id});
+        if let (Value::Object(p), Value::Object(c)) = (&mut params, changes) {
+            p.extend(c);
+        }
+        Action::Run("machining.operation.edit", params)
+    };
+
+    // The tool: the library's tools, plus the operation's own copy when the library no longer has it.
+    let mut names: Vec<&str> = view.library.iter().map(|(_, n)| n.as_str()).collect();
+    let mut index = view.library.iter().position(|(id, _)| *id == op.tool.id);
+    if index.is_none() {
+        names.push(op.tool.name.as_str());
+        index = Some(names.len() - 1);
+    }
+    let mut index = index.unwrap_or(0);
+    if ui_kit::choice_row(ui, &text.tool, "camcraft_op_tool", &mut index, &names).changed()
+        && let Some((id, _)) = view.library.get(index)
+    {
+        actions.push(edit(json!({"tool": id})));
+    }
+    let sides: Vec<&str> = text.sides.iter().map(String::as_str).collect();
+    let mut side = SIDES.iter().position(|s| *s == saved.side).unwrap_or(0);
+    if ui_kit::choice_row(ui, &text.cut_side, "camcraft_op_side", &mut side, &sides).changed() {
+        actions.push(edit(json!({"side": SIDES.get(side).copied().unwrap_or_default()})));
+    }
+    let directions: Vec<&str> = text.directions.iter().map(String::as_str).collect();
+    let mut direction = DIRECTIONS.iter().position(|d| *d == saved.direction).unwrap_or(0);
+    if ui_kit::choice_row(ui, &text.direction, "camcraft_op_direction", &mut direction, &directions).changed() {
+        actions.push(edit(json!({"direction": DIRECTIONS.get(direction).copied().unwrap_or_default()})));
+    }
+
+    let mut c = view.draft.filter(|(id, _)| *id == op.id).map_or_else(|| saved.clone(), |(_, c)| c.clone());
+    let (mut changed, mut send) = (false, false);
+    let mut track = |(ch, s): (bool, bool)| {
+        changed |= ch;
+        send |= s;
+    };
+    track(length_row(ui, &text.bottom_offset, &mut c.bottom_offset, -1000.0..=1000.0));
+    track(length_row(ui, &text.stock_to_leave, &mut c.stock_to_leave, 0.0..=100.0));
+    track(length_row(ui, &text.clearance, &mut c.clearance, 0.5..=500.0));
+    if send {
+        actions.push(edit(json!({"bottom_offset": c.bottom_offset, "stock_to_leave": c.stock_to_leave, "clearance": c.clearance})));
+    } else if changed {
+        *new_draft = Some((op.id, c));
+    }
+    match view.summary {
+        Some(Ok(line)) => {
+            ui_kit::text(ui, line, ui_kit::Text::Note("camcraft_path_summary"));
+        }
+        Some(Err(why)) => {
+            ui_kit::text(ui, why, ui_kit::Text::Error("camcraft_path_problem"));
+        }
+        None => {}
+    }
+}
+
 /// While the card is open: the chosen setup's stock box and its work zero's axes.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
     if !app.camcraft.open {
@@ -427,6 +646,21 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
         return;
     };
     let t = solidcraft_theme::Tokens::get();
+    if let Some(path) = &app.camcraft.path {
+        // Cuts in the sketch colour (the stock box is the accent), rapids thin and dim.
+        let cut = egui::Stroke::new(1.5, t.sketch_accent);
+        let rapid = egui::Stroke::new(1.0, t.text_dim);
+        for (is_rapid, points) in &path.strokes {
+            let stroke = if *is_rapid { rapid } else { cut };
+            for pair in points.windows(2) {
+                if let [a, b] = pair
+                    && let (Some(a), Some(b)) = (proj.on_screen_at(*a), proj.on_screen_at(*b))
+                {
+                    painter.line_segment([a, b], stroke);
+                }
+            }
+        }
+    }
     let edge = egui::Stroke::new(1.25, t.accent);
     for (a, b) in stock.edges() {
         if let (Some(a), Some(b)) = (proj.on_screen_at(a), proj.on_screen_at(b)) {

@@ -198,6 +198,10 @@ pub fn to_work(p: [f64; 3], origin: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
+    fn sq(v: f64) -> f64 {
+        v * v
+    }
+
     use super::*;
 
     fn part() -> Bounds {
@@ -275,7 +279,7 @@ mod tests {
         assert!(Bounds::new([1.0, 0.0, 0.0], [0.0, 1.0, 1.0]).is_none());
         assert!(Bounds::new([f64::NAN, 0.0, 0.0], [1.0, 1.0, 1.0]).is_none());
         let b = part();
-        let total: f64 = b.edges().iter().map(|(p, q)| ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2)).sqrt()).sum();
+        let total: f64 = b.edges().iter().map(|(p, q)| (sq(q[0] - p[0]) + sq(q[1] - p[1]) + sq(q[2] - p[2])).sqrt()).sum();
         assert!((total - 4.0 * (100.0 + 60.0 + 18.0)).abs() < 1e-9);
     }
 

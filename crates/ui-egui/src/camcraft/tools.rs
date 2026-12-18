@@ -41,6 +41,16 @@ fn tools(report: &Value) -> Vec<Tool> {
         .unwrap_or_default()
 }
 
+/// The library's tools as `(id, name)`, read from the engine the first time they are wanted.
+pub(super) fn library(app: &mut SolveApp) -> Vec<(u32, String)> {
+    if app.camcraft.tools.report.is_none()
+        && let Ok(reply) = app.session.execute("machining.tools.list", &json!({}))
+    {
+        app.camcraft.tools.report = Some(reply.get("library").cloned().unwrap_or(reply));
+    }
+    app.camcraft.tools.report.as_ref().map(tools).unwrap_or_default().into_iter().map(|t| (t.id, t.name)).collect()
+}
+
 /// The ribbon's Tool Library: opens the card.
 pub(crate) fn start(app: &mut SolveApp) {
     app.camcraft.tools.open = true;

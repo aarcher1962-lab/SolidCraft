@@ -4,13 +4,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::operation::{Kind, MAX_OPERATIONS, Operation};
 use crate::setup::{Stock, WorkOrigin};
+use crate::tools::Tool;
 use crate::{MachiningError, Result};
 
 /// The sidecar format this build writes. A file with a higher number is refused rather than
 /// read half-way, so an older build never drops what a newer one saved.
-/// 1: setups with names. 2: setups gain stock and a work origin.
-pub const FORMAT: u32 = 2;
+/// 1: setups with names. 2: setups gain stock and a work origin. 3: setups gain operations.
+pub const FORMAT: u32 = 3;
 
 /// The largest sidecar read (bytes). Projects are small; anything bigger is not ours.
 pub const MAX_SIDECAR_BYTES: usize = 8 * 1024 * 1024;
@@ -50,6 +52,8 @@ pub struct Setup {
     pub stock: Stock,
     /// Where the machine is zeroed.
     pub origin: WorkOrigin,
+    /// Its operations, in cutting order.
+    pub operations: Vec<Operation>,
 }
 
 impl Project {
@@ -70,6 +74,12 @@ impl Project {
         }
         for setup in &project.setups {
             setup.stock.validate().map_err(|e| MachiningError::BadProject(format!("setup \"{}\": {e}", setup.name)))?;
+            if setup.operations.len() > MAX_OPERATIONS {
+                return Err(MachiningError::BadProject(format!("setup \"{}\" has over {MAX_OPERATIONS} operations", setup.name)));
+            }
+            for op in &setup.operations {
+                op.validate().map_err(|e| MachiningError::BadProject(format!("operation \"{}\": {e}", op.name)))?;
+            }
         }
         project.format = FORMAT;
         project.repair();
@@ -86,19 +96,35 @@ impl Project {
             .map_err(|e| MachiningError::Invalid(e.to_string()))
     }
 
-    /// Gives every setup a unique non-zero id and keeps `next_id` above them all.
+    /// Gives every setup and operation a unique non-zero id (one numbering for both) and keeps
+    /// `next_id` above them all.
     fn repair(&mut self) {
         let mut seen = std::collections::BTreeSet::new();
-        let mut next = self.setups.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1).max(self.next_id).max(1);
-        for setup in &mut self.setups {
-            if setup.id == 0 || !seen.insert(setup.id) {
-                setup.id = next;
+        let highest = self.setups.iter().flat_map(|s| std::iter::once(s.id).chain(s.operations.iter().map(|o| o.id))).max().unwrap_or(0);
+        let mut next = highest.saturating_add(1).max(self.next_id).max(1);
+        let mut fresh = |id: &mut u32| {
+            if *id == 0 || !seen.insert(*id) {
+                *id = next;
                 seen.insert(next);
                 next = next.saturating_add(1);
             }
+        };
+        for setup in &mut self.setups {
+            fresh(&mut setup.id);
             setup.name = clean_name(&setup.name);
+            for op in &mut setup.operations {
+                fresh(&mut op.id);
+                op.name = clean_name(&op.name);
+            }
         }
         self.next_id = next;
+    }
+
+    /// The next free id.
+    fn take_id(&mut self) -> Result<u32> {
+        let id = self.next_id.max(1);
+        self.next_id = id.checked_add(1).ok_or_else(|| MachiningError::Invalid("no ids left".into()))?;
+        Ok(id)
     }
 
     /// Adds a setup named `name`, or "Setup N" when the name is blank, and returns its id.
@@ -106,8 +132,7 @@ impl Project {
         if self.setups.len() >= MAX_SETUPS {
             return Err(MachiningError::Invalid(format!("a project holds at most {MAX_SETUPS} setups")));
         }
-        let id = self.next_id.max(1);
-        self.next_id = id.checked_add(1).ok_or_else(|| MachiningError::Invalid("no setup ids left".into()))?;
+        let id = self.take_id()?;
         let name = name.map(clean_name).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Setup {}", self.setups.len() + 1));
         self.setups.push(Setup { id, name, ..Setup::default() });
         Ok(id)
@@ -150,6 +175,66 @@ impl Project {
     pub fn setup(&self, id: u32) -> Option<&Setup> {
         self.setups.iter().find(|s| s.id == id)
     }
+
+    /// Adds an operation to setup `setup`, cutting with a copy of `tool`, and returns its id.
+    /// It is named after its kind ("Contour 2") unless `name` is given.
+    pub fn add_operation(&mut self, setup: u32, name: Option<&str>, tool: Tool, kind: Kind) -> Result<u32> {
+        let count = self.setup(setup).ok_or_else(|| MachiningError::Invalid(format!("no setup {setup}")))?.operations.len();
+        if count >= MAX_OPERATIONS {
+            return Err(MachiningError::Invalid(format!("a setup holds at most {MAX_OPERATIONS} operations")));
+        }
+        let mut op = Operation { id: 0, name: String::new(), tool, kind };
+        op.validate()?;
+        op.id = self.take_id()?;
+        op.name = name.map(clean_name).filter(|n| !n.is_empty()).unwrap_or_else(|| {
+            let what = match op.kind {
+                Kind::Contour(_) => "Contour",
+            };
+            format!("{what} {}", count + 1)
+        });
+        // `setup` was found above, and nothing between removed it.
+        if let Some(s) = self.setups.iter_mut().find(|s| s.id == setup) {
+            s.operations.push(op);
+        }
+        Ok(op_id_of(self, setup, count))
+    }
+
+    /// Replaces operation `id` with `change(op)`. Nothing changes unless the result is valid.
+    pub fn edit_operation(&mut self, id: u32, change: impl FnOnce(&mut Operation)) -> Result<()> {
+        let op = self.setups.iter_mut().flat_map(|s| s.operations.iter_mut()).find(|o| o.id == id).ok_or_else(|| MachiningError::Invalid(format!("no operation {id}")))?;
+        let mut edited = op.clone();
+        change(&mut edited);
+        edited.id = id;
+        edited.name = clean_name(&edited.name);
+        if edited.name.is_empty() {
+            return Err(MachiningError::Invalid("an operation needs a name".into()));
+        }
+        edited.validate()?;
+        *op = edited;
+        Ok(())
+    }
+
+    /// Removes operation `id`.
+    pub fn remove_operation(&mut self, id: u32) -> Result<()> {
+        for s in &mut self.setups {
+            let before = s.operations.len();
+            s.operations.retain(|o| o.id != id);
+            if s.operations.len() != before {
+                return Ok(());
+            }
+        }
+        Err(MachiningError::Invalid(format!("no operation {id}")))
+    }
+
+    /// Operation `id` and the setup it belongs to.
+    pub fn operation(&self, id: u32) -> Option<(&Setup, &Operation)> {
+        self.setups.iter().find_map(|s| s.operations.iter().find(|o| o.id == id).map(|o| (s, o)))
+    }
+}
+
+/// The id of the operation at `index` in setup `setup` (0 when there is none).
+fn op_id_of(p: &Project, setup: u32, index: usize) -> u32 {
+    p.setup(setup).and_then(|s| s.operations.get(index)).map_or(0, |o| o.id)
 }
 
 /// A name with control characters removed, trimmed and cut to [`MAX_NAME_CHARS`].
@@ -253,6 +338,37 @@ mod tests {
         p.remove_setup(id).expect("removes");
         assert!(p.setups.is_empty());
         assert!(p.remove_setup(id).is_err());
+    }
+
+    #[test]
+    fn operations_belong_to_a_setup_and_share_the_id_numbering() {
+        use crate::operation::{Contour, Side};
+        let tool = crate::tools::Library::starter().tools.first().cloned().expect("starter tool");
+        let mut p = Project::default();
+        let s = p.add_setup(None).expect("room");
+        let a = p.add_operation(s, None, tool.clone(), Kind::Contour(Contour::default())).expect("adds");
+        let b = p.add_operation(s, Some("Cut out"), tool.clone(), Kind::Contour(Contour::default())).expect("adds");
+        assert_eq!((s, a, b), (1, 2, 3));
+        assert_eq!(p.setup(s).map(|s| s.operations.iter().map(|o| o.name.clone()).collect::<Vec<_>>()), Some(vec!["Contour 1".into(), "Cut out".into()]));
+        assert!(p.add_operation(99, None, tool.clone(), Kind::Contour(Contour::default())).is_err());
+        p.edit_operation(a, |o| {
+            let Kind::Contour(c) = &mut o.kind;
+            c.side = Side::Inside;
+        })
+        .expect("edits");
+        assert!(p.edit_operation(a, |o| o.tool.diameter = -1.0).is_err(), "a bad tool changes nothing");
+        assert_eq!(p.operation(a).map(|(_, o)| o.tool.diameter), Some(tool.diameter));
+        let back = Project::from_json(&p.to_json().expect("writes")).expect("reads");
+        assert_eq!(back, p);
+        p.remove_operation(a).expect("removes");
+        assert!(p.operation(a).is_none());
+        assert!(p.remove_operation(a).is_err());
+    }
+
+    #[test]
+    fn a_format_2_file_loads_with_no_operations() {
+        let p = Project::from_json(r#"{"format": 2, "setups": [{"id": 1, "name": "Top"}], "next_id": 2}"#).expect("reads");
+        assert!(p.setups[0].operations.is_empty());
     }
 
     #[test]

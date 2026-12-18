@@ -5,15 +5,24 @@
 //!   out of the design file means SolidCraft's design format never changes for CamCraft.
 //! - [`setup`]: a setup's stock and work origin, placed around the model.
 //! - [`tools`]: the tool library, with starting feeds and speeds.
+//! - [`operation`]: what a setup cuts (a 2D contour so far), each with a copy of its tool.
+//! - [`profile`] and [`toolpath`]: a face's outline and the moves that cut it, offset with
+//!   `cavalier_contours` (already a SolidCraft dependency, used by import).
 //!
 //! Every function here takes hostile input: a refusal is a [`MachiningError`], never a panic.
 
+pub mod operation;
+pub mod profile;
 pub mod project;
 pub mod setup;
+pub mod toolpath;
 pub mod tools;
 
 pub use project::{FORMAT, MAX_SIDECAR_BYTES, Project, Setup, sidecar_path};
 pub use setup::{Bounds, OriginCorner, OriginHeight, Stock, WorkOrigin, to_work};
+pub use operation::{Contour, Direction, FaceRef, Kind, Operation, Side};
+pub use profile::{Profile, Vertex};
+pub use toolpath::{Move, Toolpath};
 pub use tools::{Cutting, Library, Shape, Tool};
 
 /// Why CamCraft refused something. The message is for people; programs match on the variant.

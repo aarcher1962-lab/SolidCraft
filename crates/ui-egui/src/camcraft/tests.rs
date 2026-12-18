@@ -71,3 +71,42 @@ fn tool_library_is_on_the_camcraft_tab() {
     assert!(ids.contains(&"machining.tools.list"), "{ids:?}");
     assert!(OPENS_CARD.contains(&"machining.tools.list"));
 }
+
+#[test]
+fn a_new_contour_shows_its_summary_and_draws_its_toolpath() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.session.execute("solid.box", &json!({"length": 100, "width": 60, "height": 8, "body_name": "Plate"})).expect("box");
+    h.app.start("machining.project");
+    run(&mut h.app, "machining.setup.add", &json!({}));
+    let faces = h.app.session.execute("model.faces", &json!({"body": "Plate"})).expect("faces");
+    let bottom = faces["faces"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|f| f["plane_normal"][2].as_f64().is_some_and(|z| (z + 1.0).abs() < 1e-6))
+        .and_then(|f| f["index"].as_u64())
+        .expect("bottom face");
+    run(&mut h.app, "machining.operation.add", &json!({"setup": 1, "tool": 1, "face": {"body": "Plate", "index": bottom}}));
+    assert!(h.app.camcraft.error.is_none(), "{:?}", h.app.camcraft.error);
+    assert!(h.app.camcraft.operation.is_some(), "the new operation is the chosen one");
+    h.frame();
+    let path = h.app.camcraft.path.as_ref().expect("the toolpath is made while the card shows");
+    assert!(path.strokes.iter().any(|(rapid, _)| !rapid), "cuts to draw");
+    assert!(matches!(path.summary, Ok((passes, cut, _)) if passes > 0 && cut > 0.0));
+
+    // A tool too big for the outline: the card says why instead of drawing.
+    let op = h.app.camcraft.operation;
+    run(&mut h.app, "machining.operation.edit", &json!({"operation": op, "side": "inside", "stock_to_leave": 40}));
+    h.frame();
+    let path = h.app.camcraft.path.as_ref().expect("a toolpath state");
+    assert!(path.summary.is_err() && path.strokes.is_empty(), "{:?}", path.summary);
+}
+
+#[test]
+fn toolpath_replies_read_safely() {
+    let odd = json!({"preview": [{"rapid": true, "points": [[0, 0, 5], [1, 1, 5]]}, {"rapid": "no"}, 7], "passes": -1});
+    let view = read_path((1, 0, 0), &odd);
+    assert_eq!(view.strokes.len(), 1);
+    assert!(matches!(view.summary, Ok((0, _, _))));
+    assert!(read_path((1, 0, 0), &Value::Null).strokes.is_empty());
+}

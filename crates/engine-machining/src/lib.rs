@@ -12,8 +12,10 @@ use solidcraft_engine::cmd::CommandSpec;
 use solidcraft_engine::params::bad;
 use solidcraft_engine::schema::{TypedContract, output_schema_for};
 use solidcraft_engine::{Result, Session};
-use solidcraft_feature_machining::{Bounds, Project, Stock, WorkOrigin};
+use solidcraft_feature_machining::{Bounds, Operation, Project, Stock, WorkOrigin};
 
+pub mod geometry;
+pub mod ops;
 pub mod store;
 pub mod tools;
 
@@ -26,6 +28,10 @@ const TOOLS_LIST_CONTRACT: TypedContract<tools::ListParams> = TypedContract::new
 const TOOLS_ADD_CONTRACT: TypedContract<tools::AddParams> = TypedContract::new();
 const TOOLS_EDIT_CONTRACT: TypedContract<tools::EditParams> = TypedContract::new();
 const TOOLS_REMOVE_CONTRACT: TypedContract<tools::RemoveParams> = TypedContract::new();
+const OPERATION_ADD_CONTRACT: TypedContract<ops::AddParams> = TypedContract::new();
+const OPERATION_EDIT_CONTRACT: TypedContract<ops::EditParams> = TypedContract::new();
+const OPERATION_REMOVE_CONTRACT: TypedContract<ops::RemoveParams> = TypedContract::new();
+const TOOLPATH_CONTRACT: TypedContract<ops::ToolpathParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.project", "CamCraft Project", solidcraft_engine::checked!("machining.project", project))
@@ -109,6 +115,45 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&TOOLS_REMOVE_CONTRACT)
         .output(output_schema_for::<Value>)
         .params("tool (id) → removed, library"),
+    CommandSpec::new("machining.operation.add", "New Contour", solidcraft_engine::checked!("machining.operation.add", ops::add))
+        .icon("new")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&OPERATION_ADD_CONTRACT)
+        .output(output_schema_for::<ops::OperationChanged>)
+        .params(
+            "setup (id), tool (library tool id; a copy is kept), face? ({body, index}; default: the face picked in the design; flat and square to Z), \
+             name?, side? (outside|inside|on), direction? (climb|conventional), bottom_offset? (mm below (-) or above the face), \
+             stock_to_leave? (mm), clearance? (mm above the stock) → operation (its id), project. A 2D contour round the face's outer outline",
+        ),
+    CommandSpec::new("machining.operation.edit", "Edit Operation", solidcraft_engine::checked!("machining.operation.edit", ops::edit))
+        .icon("edit")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&OPERATION_EDIT_CONTRACT)
+        .output(output_schema_for::<ops::OperationChanged>)
+        .params("operation (id), name?, tool? (library tool id, copied in), face?, side?, direction?, bottom_offset?, stock_to_leave?, clearance? → operation, project"),
+    CommandSpec::new("machining.operation.remove", "Remove Operation", solidcraft_engine::checked!("machining.operation.remove", ops::remove))
+        .icon("delete")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&OPERATION_REMOVE_CONTRACT)
+        .output(output_schema_for::<ops::OperationChanged>)
+        .params("operation (id) → operation, project"),
+    CommandSpec::new("machining.toolpath", "Toolpath", solidcraft_engine::checked!("machining.toolpath", ops::toolpath))
+        .icon("inspect")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&TOOLPATH_CONTRACT)
+        .output(output_schema_for::<ops::ToolpathReport>)
+        .params(
+            "operation (id), moves? (bool: every G0/G1/G2/G3 move too) → passes, cut_length, rapid_length (mm), minutes (estimate), \
+             preview (strokes {rapid, points} in design coordinates), moves?. Worked out from the model as it is now",
+        ),
 ];
 
 /// `machining.project` takes nothing.
@@ -186,6 +231,9 @@ pub struct SetupReport {
     /// Why the stock can't be placed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Its operations, in cutting order, each with its tool copy.
+    #[schemars(with = "Vec<Value>")]
+    pub operations: Vec<Operation>,
 }
 
 /// The project as commands report it.
@@ -228,7 +276,7 @@ pub fn report(entry: &store::Entry, model: Option<Bounds>) -> ProjectReport {
                 Ok(b) => (Some(BoxReport::from(b)), Some(s.origin.point(&b)), None),
                 Err(e) => (None, None, Some(e.to_string())),
             };
-            SetupReport { id: s.id, name: s.name.clone(), stock: s.stock, origin: s.origin, stock_box, origin_point, problem }
+            SetupReport { id: s.id, name: s.name.clone(), stock: s.stock, origin: s.origin, stock_box, origin_point, problem, operations: s.operations.clone() }
         })
         .collect();
     ProjectReport {
@@ -278,7 +326,7 @@ fn read_box(v: &Value) -> Option<Bounds> {
     Bounds::new(corner("min")?, corner("max")?)
 }
 
-fn reply<T: Serialize>(cmd: &str, value: T) -> Result<Value> {
+pub(crate) fn reply<T: Serialize>(cmd: &str, value: T) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| bad(cmd, e.to_string()))
 }
 

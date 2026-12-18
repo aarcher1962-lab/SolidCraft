@@ -7229,12 +7229,14 @@ dependencies = [
 name = "solidcraft-engine-machining"
 version = "0.67.0"
 dependencies = [
+ "cad-geom",
  "schemars",
  "serde",
  "serde_json",
  "solidcraft-engine",
  "solidcraft-engine-app",
  "solidcraft-feature-machining",
+ "solidcraft-kernel",
 ]
 
 [[package]]
@@ -7358,6 +7360,8 @@ dependencies = [
 name = "solidcraft-feature-machining"
 version = "0.67.0"
 dependencies = [
+ "cad-geom",
+ "cavalier_contours",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

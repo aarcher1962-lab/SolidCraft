@@ -4,6 +4,7 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 
 ## Where things live
 - `crates/feature-machining`: the project model and toolpath maths on plain values. No UI, no kernel.
+- `crates/engine-machining/src/geometry.rs`: reads a picked face's exact outline from the kernel.
 - `crates/engine-machining`: the `machining.*` commands and the per-design project store.
 - `crates/ui-egui/src/camcraft/`: the CamCraft ribbon tab's card.
 - `assets/locales/pending/camcraft.json`: every CamCraft string.
@@ -48,12 +49,22 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - No canned drilling cycles (G81–G89).
   - G2/G3 arcs are fine.
   - Units G21, plus G90/G17/G94.
+- **2D Contour** (bite 4): follows the outer outline of one flat face square to Z, picked in the design (the card's New Contour uses the current face selection).
+  - The outline is read from the exact face: lines stay lines, circle edges become true arcs (bulges), any other curve is sampled within 0.005 mm. Only the face's outer loop is cut so far.
+  - Offsetting uses `cavalier_contours` (MIT/Apache, already a dependency of `crates/io`): one tool radius plus stock to leave, outside or inside; "on the line" doesn't offset.
+  - Depth runs from the stock top to the face's height plus the bottom offset (negative cuts into the spoilboard), in equal passes no deeper than the tool's stepdown. A depth past the flute length is refused.
+  - Climb by default: clockwise outside, anticlockwise inside, for a clockwise spindle.
+  - Moves: rapid to the clearance height, rapid to 1 mm above the stock, plunge at the plunge feed, cut at the cutting feed, rapid back up. No ramps, lead-ins or holding tabs yet: a through-cut part comes loose on the last pass.
+  - Time estimate uses 3000 mm/min for rapids.
+  - The card draws the chosen operation's toolpath while it's open: cuts in the sketch colour, rapids thin and dim. The path is worked out again when the operation, the project or the design changes.
+  - The library tool is copied into the operation; changing the operation's tool copies the new one in.
+- **Sidecar format 3** adds `operations` per setup. Setups and operations share one id sequence. Format 2 files load with no operations.
 
 ## Bites
 1. CamCraft tab, card, sidecar project, New Setup. *(done)*
 2. Setup: stock and work origin. *(done)*
 3. Tool library. *(done)*
-4. 2D Contour with toolpath preview.
+4. 2D Contour with toolpath preview. *(done)*
 5. GRBL post (first air cut).
 6. Pocket. 7. Drilling/boring. 8. Adaptive clearing. 9. Simulation.
 

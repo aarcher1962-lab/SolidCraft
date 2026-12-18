@@ -1,0 +1,148 @@
+//! Machining operations. Each one carries a copy of its tool, so editing the tool library later
+//! never changes a saved toolpath.
+
+use serde::{Deserialize, Serialize};
+
+use crate::tools::Tool;
+use crate::{MachiningError, Result};
+
+/// Longest operation name, in characters.
+pub const MAX_NAME_CHARS: usize = 120;
+
+/// Most operations one setup holds.
+pub const MAX_OPERATIONS: usize = 512;
+
+/// The model face an operation follows: by body and face, with the face's name when it has one
+/// (names survive a rebuild that renumbers faces).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FaceRef {
+    pub body: String,
+    pub index: usize,
+    pub name: Option<String>,
+}
+
+/// Which side of the outline the cutter runs on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    /// Around the outside: the part is kept (cutting a part out).
+    #[default]
+    Outside,
+    /// Inside the outline: the inside is cut away to the outline.
+    Inside,
+    /// The cutter's centre on the outline (engraving a line).
+    On,
+}
+
+/// Which way the cutter travels round, for a spindle turning clockwise (M3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    /// The usual choice for a router: a cleaner edge.
+    #[default]
+    Climb,
+    /// Gentler on a flexible machine or a loose tool.
+    Conventional,
+}
+
+/// A 2D contour: follow a face's outer outline down to its height, in depth passes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Contour {
+    /// The face whose outer outline is cut.
+    pub face: FaceRef,
+    pub side: Side,
+    pub direction: Direction,
+    /// The cut's bottom below (negative) or above the face (mm): -0.3 cuts through into the spoilboard.
+    pub bottom_offset: f64,
+    /// Material left on the wall for a finishing pass (mm). Not used for `On`.
+    pub stock_to_leave: f64,
+    /// Rapid moves run this far above the stock top (mm).
+    pub clearance: f64,
+}
+
+impl Default for Contour {
+    fn default() -> Self {
+        Self { face: FaceRef::default(), side: Side::Outside, direction: Direction::Climb, bottom_offset: 0.0, stock_to_leave: 0.0, clearance: 5.0 }
+    }
+}
+
+impl Contour {
+    /// Refuses values a contour can't cut with.
+    pub fn validate(&self) -> Result<()> {
+        if !self.bottom_offset.is_finite() || self.bottom_offset.abs() > 1000.0 {
+            return Err(MachiningError::Invalid("the bottom offset must be between -1000 and 1000 mm".into()));
+        }
+        if !(self.stock_to_leave >= 0.0 && self.stock_to_leave <= 100.0) {
+            return Err(MachiningError::Invalid("stock to leave must be between 0 and 100 mm".into()));
+        }
+        if !(self.clearance >= 0.5 && self.clearance <= 500.0) {
+            return Err(MachiningError::Invalid("the clearance must be between 0.5 and 500 mm".into()));
+        }
+        Ok(())
+    }
+}
+
+/// What an operation does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Kind {
+    Contour(Contour),
+}
+
+impl Kind {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Kind::Contour(c) => c.validate(),
+        }
+    }
+}
+
+/// One operation of a setup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Operation {
+    pub id: u32,
+    pub name: String,
+    /// A copy of the tool it cuts with, taken from the library when chosen.
+    pub tool: Tool,
+    #[serde(flatten)]
+    pub kind: Kind,
+}
+
+impl Operation {
+    /// Refuses an operation whose tool or values are out of range.
+    pub fn validate(&self) -> Result<()> {
+        self.tool.validate()?;
+        self.kind.validate()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::Library;
+
+    #[test]
+    fn a_contour_round_trips_with_its_tool() {
+        let tool = Library::starter().tools.first().cloned().expect("starter tool");
+        let op = Operation { id: 3, name: "Contour 1".into(), tool, kind: Kind::Contour(Contour { bottom_offset: -0.3, ..Contour::default() }) };
+        let text = serde_json::to_string(&op).expect("json");
+        assert!(text.contains("\"kind\":\"contour\""), "{text}");
+        let back: Operation = serde_json::from_str(&text).expect("read back");
+        assert_eq!(back, op);
+        assert!(back.validate().is_ok());
+    }
+
+    #[test]
+    fn contour_values_out_of_range_are_refused() {
+        for bad in [
+            Contour { bottom_offset: f64::NAN, ..Contour::default() },
+            Contour { stock_to_leave: -1.0, ..Contour::default() },
+            Contour { clearance: 0.0, ..Contour::default() },
+            Contour { clearance: f64::INFINITY, ..Contour::default() },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+    }
+}
