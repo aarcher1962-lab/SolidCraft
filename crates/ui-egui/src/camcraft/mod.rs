@@ -372,6 +372,9 @@ struct Texts {
     operation: String,
     new_contour: String,
     new_pocket: String,
+    new_drill: String,
+    peck: String,
+    holes: String,
     remove_operation: String,
     tool: String,
     no_tools: String,
@@ -423,6 +426,9 @@ impl Texts {
             operation: tr!(app, "ui.camcraft.operation").to_string(),
             new_contour: tr!(app, "ui.camcraft.new_contour").to_string(),
             new_pocket: tr!(app, "ui.camcraft.new_pocket").to_string(),
+            new_drill: tr!(app, "ui.camcraft.new_drill").to_string(),
+            peck: tr!(app, "ui.camcraft.peck").to_string(),
+            holes: tr!(app, "ui.camcraft.holes", count = "{count}").to_string(),
             remove_operation: tr!(app, "cmd.machining.operation.remove").to_string(),
             tool: tr!(app, "ui.camcraft.tool").to_string(),
             no_tools: tr!(app, "ui.camcraft.library_empty").to_string(),
@@ -570,13 +576,14 @@ fn read_path(key: (u32, u64, u64), reply: &Value) -> PathView {
     PathView { key, strokes, summary: Ok((passes, number("cut_length"), number("minutes"))) }
 }
 
-/// An operation's lengths as the card edits them; `tabs` is `None` for kinds without tabs.
+/// An operation's lengths as the card edits them; each `None` is a value its kind doesn't have.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Numbers {
     bottom_offset: f64,
-    stock_to_leave: f64,
+    stock_to_leave: Option<f64>,
     clearance: f64,
     tabs: Option<Tabs>,
+    peck: Option<f64>,
 }
 
 /// An operation's side (contours only), direction and lengths.
@@ -585,10 +592,15 @@ fn settings(kind: &Kind) -> (Option<Side>, Direction, Numbers) {
         Kind::Contour(c) => (
             Some(c.side),
             c.direction,
-            Numbers { bottom_offset: c.bottom_offset, stock_to_leave: c.stock_to_leave, clearance: c.clearance, tabs: Some(c.tabs) },
+            Numbers { bottom_offset: c.bottom_offset, stock_to_leave: Some(c.stock_to_leave), clearance: c.clearance, tabs: Some(c.tabs), peck: None },
         ),
-        Kind::Pocket(p) => {
-            (None, p.direction, Numbers { bottom_offset: p.bottom_offset, stock_to_leave: p.stock_to_leave, clearance: p.clearance, tabs: None })
+        Kind::Pocket(p) => (
+            None,
+            p.direction,
+            Numbers { bottom_offset: p.bottom_offset, stock_to_leave: Some(p.stock_to_leave), clearance: p.clearance, tabs: None, peck: None },
+        ),
+        Kind::Drill(d) => {
+            (None, d.direction, Numbers { bottom_offset: d.bottom_offset, stock_to_leave: None, clearance: d.clearance, tabs: None, peck: Some(d.peck) })
         }
     }
 }
@@ -625,7 +637,7 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     ui.horizontal(|ui| {
         // A new operation cuts with the chosen operation's tool, else the library's first.
         let tool = view.op.map(|o| o.tool.id).filter(|id| view.library.iter().any(|(t, _)| t == id)).or_else(|| view.library.first().map(|(t, _)| *t));
-        for (label, kind) in [(&text.new_contour, "contour"), (&text.new_pocket, "pocket")] {
+        for (label, kind) in [(&text.new_contour, "contour"), (&text.new_pocket, "pocket"), (&text.new_drill, "drill")] {
             if ui_kit::button(ui, label.as_str(), ui_kit::Button::Small).clicked() {
                 actions.push(match tool {
                     Some(tool) => Action::Run("machining.operation.add", json!({"setup": setup.id, "tool": tool, "kind": kind})),
@@ -664,6 +676,9 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     {
         actions.push(edit(json!({"tool": id})));
     }
+    if let Kind::Drill(d) = &op.kind {
+        ui_kit::text(ui, &text.holes.replace("{count}", &d.faces.len().to_string()), ui_kit::Text::Note("camcraft_holes"));
+    }
     if let Some(saved_side) = saved_side {
         let sides: Vec<&str> = text.sides.iter().map(String::as_str).collect();
         let mut side = SIDES.iter().position(|s| *s == saved_side).unwrap_or(0);
@@ -684,7 +699,12 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
         send |= s;
     };
     track(length_row(ui, &text.bottom_offset, &mut c.bottom_offset, -1000.0..=1000.0));
-    track(length_row(ui, &text.stock_to_leave, &mut c.stock_to_leave, 0.0..=100.0));
+    if let Some(leave) = &mut c.stock_to_leave {
+        track(length_row(ui, &text.stock_to_leave, leave, 0.0..=100.0));
+    }
+    if let Some(peck) = &mut c.peck {
+        track(length_row(ui, &text.peck, peck, 0.0..=100.0));
+    }
     track(length_row(ui, &text.clearance, &mut c.clearance, 0.5..=500.0));
     if let Some(tabs) = &mut c.tabs {
         track(ui_kit::row(ui, &text.tabs, |ui| {
@@ -697,9 +717,17 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
         }
     }
     if send {
-        let mut changes = json!({"bottom_offset": c.bottom_offset, "stock_to_leave": c.stock_to_leave, "clearance": c.clearance});
-        if let (Some(tabs), Value::Object(map)) = (c.tabs, &mut changes) {
-            map.insert("tabs".into(), json!(tabs));
+        let mut changes = json!({"bottom_offset": c.bottom_offset, "clearance": c.clearance});
+        if let Value::Object(map) = &mut changes {
+            if let Some(tabs) = c.tabs {
+                map.insert("tabs".into(), json!(tabs));
+            }
+            if let Some(leave) = c.stock_to_leave {
+                map.insert("stock_to_leave".into(), json!(leave));
+            }
+            if let Some(peck) = c.peck {
+                map.insert("peck".into(), json!(peck));
+            }
         }
         actions.push(edit(changes));
     } else if changed {

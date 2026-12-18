@@ -7,8 +7,8 @@ use cavalier_contours::polyline::PlineVertex;
 use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::operation::{Contour, Direction, Pocket, Side};
-use crate::profile::Profile;
+use crate::operation::{Contour, Direction, Drill, Pocket, Side};
+use crate::profile::{Hole, Profile};
 use crate::tools::Tool;
 use crate::{MachiningError, Result};
 
@@ -379,6 +379,158 @@ pub fn pocket(outer: &Profile, islands: &[Profile], p: &Pocket, tool: &Tool, sto
     Ok(Toolpath { moves: b.moves, passes: depths.len(), cut_length: b.cut, rapid_length: b.rapid, minutes: b.minutes })
 }
 
+/// How close a tool must be to a hole's size to plunge it rather than bore it (mm of radius).
+pub const PLUNGE_FIT: f64 = 0.05;
+
+/// The drilling toolpath for `holes`, from the stock top at `stock_top` down to each hole's bottom
+/// plus the operation's bottom offset, nearest hole next.
+///
+/// A drill, or a tool within [`PLUNGE_FIT`] of the hole's radius, plunges at the plunge feed,
+/// lifting clear of the stock after each peck when pecking. A smaller end mill bores: a helix
+/// down at the cutting feed (descending one stepdown a turn), a flat turn at the bottom, then out
+/// through the centre. A hole wider than about twice the tool is bored in rings from the middle
+/// out, a stepover apart, so no loose slug is left. A tool wider than the hole is refused.
+pub fn drill(holes: &[Hole], d: &Drill, tool: &Tool, stock_top: f64) -> Result<Toolpath> {
+    if holes.is_empty() {
+        return Err(MachiningError::Invalid("drilling needs at least one hole".into()));
+    }
+    if holes.len() > crate::operation::MAX_HOLES {
+        return Err(MachiningError::Invalid(format!("one drilling operation cuts at most {} holes", crate::operation::MAX_HOLES)));
+    }
+    for h in holes {
+        h.validate()?;
+    }
+    if !(d.peck >= 0.0 && d.peck <= 100.0) {
+        return Err(MachiningError::Invalid("the peck depth must be between 0 and 100 mm".into()));
+    }
+    if !d.bottom_offset.is_finite() || d.bottom_offset.abs() > 1000.0 || !(d.clearance >= 0.5 && d.clearance <= 500.0) {
+        return Err(MachiningError::Invalid("the bottom offset or clearance is out of range".into()));
+    }
+    tool.validate()?;
+    let tr = tool.diameter / 2.0;
+    let is_drill = matches!(tool.shape, crate::tools::Shape::Drill { .. });
+    for h in holes {
+        if tr > h.radius + PLUNGE_FIT {
+            return Err(MachiningError::Invalid(format!(
+                "the {:.3} mm tool is wider than a {:.3} mm hole: choose a smaller tool",
+                tool.diameter,
+                h.radius * 2.0
+            )));
+        }
+        if is_drill && h.radius - tr > PLUNGE_FIT {
+            return Err(MachiningError::Invalid(format!(
+                "a {:.3} mm drill can't bore a {:.3} mm hole: choose a drill that size, or an end mill",
+                tool.diameter,
+                h.radius * 2.0
+            )));
+        }
+        cut_depths(h.bottom + d.bottom_offset, tool, stock_top)?;
+    }
+
+    // Nearest hole next, from the first.
+    let mut order: Vec<Hole> = Vec::with_capacity(holes.len());
+    let mut left: Vec<Hole> = holes.to_vec();
+    let mut here = [holes[0].x, holes[0].y];
+    while !left.is_empty() {
+        let (k, _) = left.iter().enumerate().fold((0, f64::INFINITY), |best, (k, h)| {
+            let dist = hypot(h.x - here[0], h.y - here[1]);
+            if dist < best.1 { (k, dist) } else { best }
+        });
+        let h = left.swap_remove(k);
+        here = [h.x, h.y];
+        order.push(h);
+    }
+
+    let clear = stock_top + d.clearance;
+    let lift = stock_top + FEED_HEIGHT.min(d.clearance);
+    let feed = tool.cutting.feed;
+    let plunge = tool.cutting.plunge_feed;
+    let pitch = tool.cutting.stepdown;
+    let step = (tool.diameter * tool.cutting.stepover).max(0.01);
+    let anticlockwise = d.direction == Direction::Climb;
+    let mut b = Builder { moves: Vec::new(), at: None, cut: 0.0, rapid: 0.0, minutes: 0.0 };
+    let mut deepest_passes = 0;
+    for h in &order {
+        let bottom = h.bottom + d.bottom_offset;
+        let rc = h.radius - tr;
+        if b.at.is_none() {
+            b.rapid([h.x, h.y, clear])?;
+        }
+        // Boring radii, outermost first; 0 plunges at the centre.
+        let mut radii: Vec<f64> = Vec::new();
+        if rc > PLUNGE_FIT {
+            radii.push(rc);
+            while let Some(&last) = radii.last()
+                && last > 0.9 * tr
+            {
+                let next = last - step;
+                radii.push(if next > PLUNGE_FIT { next } else { 0.0 });
+                if next <= PLUNGE_FIT || radii.len() > MAX_RINGS {
+                    break;
+                }
+            }
+        } else {
+            radii.push(0.0);
+        }
+        for &r in radii.iter().rev() {
+            let start = [h.x + r, h.y];
+            if let Some(a) = b.at
+                && a[2] < lift
+            {
+                b.rapid([a[0], a[1], lift])?;
+            }
+            b.rapid([start[0], start[1], lift])?;
+            if r <= 0.0 {
+                // Plunge, pecking when asked: lift clear after each peck, drop back just above it.
+                let peck = if d.peck > 0.0 { d.peck } else { stock_top - bottom };
+                let mut z = stock_top;
+                let mut pecks = 0;
+                while z > bottom + 1e-9 {
+                    if z < stock_top {
+                        b.rapid([h.x, h.y, (z + 0.5).min(lift)])?;
+                    }
+                    let next = (z - peck).max(bottom);
+                    b.line([h.x, h.y, next], plunge)?;
+                    pecks += 1;
+                    if pecks > MAX_PASSES {
+                        return Err(MachiningError::Invalid(format!("the hole needs more than {MAX_PASSES} pecks")));
+                    }
+                    if next > bottom + 1e-9 {
+                        b.rapid([h.x, h.y, lift])?;
+                    }
+                    z = next;
+                }
+                deepest_passes = deepest_passes.max(pecks);
+            } else {
+                // Helix down half a turn at a time, a full flat turn at the bottom, out by the centre.
+                b.line([start[0], start[1], stock_top], plunge)?;
+                let halves = ((stock_top - bottom) / (pitch / 2.0) - 1e-9).ceil().max(1.0);
+                if halves > (2 * MAX_PASSES) as f64 {
+                    return Err(MachiningError::Invalid(format!("the hole needs more than {MAX_PASSES} turns")));
+                }
+                let n = halves as usize;
+                let dz = (stock_top - bottom) / n as f64;
+                let half = std::f64::consts::PI * r;
+                let mut side = 1.0;
+                for i in 1..=n + 2 {
+                    side = -side;
+                    let z = if i >= n { bottom } else { stock_top - dz * i as f64 };
+                    let to = [h.x + side * r, h.y, z];
+                    let rise = b.at.map_or(0.0, |a| a[2] - z);
+                    b.push(Move::Arc { to, centre: [h.x, h.y], anticlockwise, feed }, hypot(half, rise))?;
+                }
+                b.line([h.x, h.y, bottom], feed)?;
+                deepest_passes = deepest_passes.max(n.div_ceil(2));
+            }
+        }
+        b.rapid([h.x, h.y, lift])?;
+    }
+    if let Some(a) = b.at {
+        b.rapid([a[0], a[1], clear])?;
+    }
+    Ok(Toolpath { moves: b.moves, passes: deepest_passes, cut_length: b.cut, rapid_length: b.rapid, minutes: b.minutes })
+}
+
 /// The 2D contour toolpath round `profile`, from the stock top at `stock_top` down to the
 /// profile's height plus the contour's bottom offset, with `tool`'s feeds and stepdown.
 pub fn contour(profile: &Profile, c: &Contour, tool: &Tool, stock_top: f64) -> Result<Toolpath> {
@@ -467,7 +619,9 @@ pub fn preview(path: &Toolpath, sag: f64) -> Vec<(bool, Vec<[f64; 3]>)> {
             let n = (sweep.abs() / step.max(1e-3)).ceil().clamp(1.0, 720.0) as usize;
             for i in 1..n {
                 let a = a0 + sweep * i as f64 / n as f64;
-                points.push([centre[0] + r * cos(a), centre[1] + r * sin(a), to[2]]);
+                // A helix descends evenly as it turns.
+                let z = from[2] + (to[2] - from[2]) * i as f64 / n as f64;
+                points.push([centre[0] + r * cos(a), centre[1] + r * sin(a), z]);
             }
         }
         points.push(m.to());
@@ -678,6 +832,99 @@ mod tests {
         assert!(pocket(&rect(40.0, 25.0), &[], &Pocket { stock_to_leave: -1.0, ..Pocket::default() }, &t, 2.0).is_err());
         let bad = Profile { z: f64::NAN, vertices: rect(4.0, 4.0).vertices };
         assert!(pocket(&rect(40.0, 25.0), &[bad], &Pocket::default(), &t, 2.0).is_err());
+    }
+
+    fn drill_bit(diameter: f64) -> Tool {
+        let mut t = Library::starter().tools.into_iter().find(|t| matches!(t.shape, crate::tools::Shape::Drill { .. })).expect("starter drill");
+        t.diameter = diameter;
+        t
+    }
+
+    #[test]
+    fn a_drill_plunges_each_hole_pecking_nearest_next() {
+        let t = drill_bit(3.0);
+        let holes = [
+            Hole { x: 50.0, y: 0.0, radius: 1.5, top: 10.0, bottom: 0.0 },
+            Hole { x: 0.0, y: 0.0, radius: 1.5, top: 10.0, bottom: 0.0 },
+            Hole { x: 10.0, y: 0.0, radius: 1.5, top: 10.0, bottom: 0.0 },
+        ];
+        let d = Drill { peck: 4.0, bottom_offset: -0.5, ..Drill::default() };
+        let path = drill(&holes, &d, &t, 10.0).expect("drills");
+        // Cuts only straight down, at the plunge feed, at the holes' centres.
+        let cuts: Vec<[f64; 3]> = path.moves.iter().filter(|m| !matches!(m, Move::Rapid { .. })).map(Move::to).collect();
+        assert!(path.moves.iter().all(|m| match m {
+            Move::Line { feed, .. } => *feed == t.cutting.plunge_feed,
+            Move::Arc { .. } => false,
+            Move::Rapid { .. } => true,
+        }));
+        // 10.5 mm in 4 mm pecks: 3 pecks a hole, to 6, 2 and -0.5.
+        assert_eq!(cuts.len(), 9);
+        assert_eq!(cuts.iter().filter(|p| (p[2] + 0.5).abs() < 1e-9).count(), 3);
+        let xs: Vec<f64> = cuts.iter().map(|p| p[0]).collect();
+        assert_eq!(xs, vec![50.0, 50.0, 50.0, 10.0, 10.0, 10.0, 0.0, 0.0, 0.0], "nearest next");
+        // Each peck lifts clear of the stock before the next one.
+        let lifts = path.moves.iter().filter(|m| matches!(m, Move::Rapid { to } if (to[2] - 11.0).abs() < 1e-9)).count();
+        assert!(lifts >= 3 * 3);
+        // A drill can't bore, and no tool cuts a hole narrower than itself.
+        assert!(drill(&[Hole { radius: 3.0, ..holes[0] }], &d, &t, 10.0).is_err());
+        assert!(drill(&[Hole { radius: 1.0, ..holes[0] }], &d, &t, 10.0).is_err());
+    }
+
+    #[test]
+    fn an_end_mill_bores_a_hole_in_a_helix_and_rings() {
+        let t = tool();
+        let tr = t.diameter / 2.0;
+        // A 6 mm hole: one helix of radius 3 - 1.5875.
+        let small = Hole { x: 20.0, y: 10.0, radius: 3.0, top: 5.0, bottom: 0.0 };
+        let path = drill(&[small], &Drill::default(), &t, 5.0).expect("bores");
+        let arcs: Vec<&Move> = path.moves.iter().filter(|m| matches!(m, Move::Arc { .. })).collect();
+        // 5 mm at 1 mm a turn: 10 half turns down, then a flat turn.
+        assert_eq!(arcs.len(), 12);
+        for m in &arcs {
+            if let Move::Arc { to, centre, anticlockwise, .. } = m {
+                assert!((hypot(to[0] - centre[0], to[1] - centre[1]) - (3.0 - tr)).abs() < 1e-9);
+                assert!(*anticlockwise, "climb inside a hole turns anticlockwise");
+            }
+        }
+        let zs: Vec<f64> = arcs.iter().map(|m| m.to()[2]).collect();
+        assert!(zs.windows(2).all(|w| w[1] <= w[0] + 1e-12), "always descending: {zs:?}");
+        assert!(zs.iter().all(|z| *z >= -1e-9) && (zs[11]).abs() < 1e-9);
+        // Each half turn drops no more than half a stepdown.
+        assert!(zs.windows(2).all(|w| w[0] - w[1] <= t.cutting.stepdown / 2.0 + 1e-9));
+        // The preview's helix descends along the way.
+        let strokes = preview(&path, 0.05);
+        assert!(strokes.iter().any(|(rapid, pts)| !rapid && pts.windows(2).any(|w| w[1][2] < w[0][2] && w[1][2] > 0.0 && (w[0][0] - w[1][0]).abs() > 1e-6)));
+
+        // A 20 mm hole: rings from the middle out, the outermost at 10 - r, the middle reached.
+        let wide = Hole { radius: 10.0, ..small };
+        let path = drill(&[wide], &Drill::default(), &t, 5.0).expect("bores");
+        let radii: Vec<f64> = path
+            .moves
+            .iter()
+            .filter_map(|m| match m {
+                Move::Arc { to, centre, .. } => Some((hypot(to[0] - centre[0], to[1] - centre[1]) * 1e6).round() / 1e6),
+                _ => None,
+            })
+            .collect();
+        let mut distinct = radii.clone();
+        distinct.dedup();
+        assert!(distinct.windows(2).all(|w| w[1] > w[0]), "middle out: {distinct:?}");
+        assert!((distinct.last().copied().unwrap_or(0.0) - (10.0 - tr)).abs() < 1e-6);
+        let inner = distinct.first().copied().unwrap_or(f64::INFINITY);
+        let plunged = path.moves.iter().any(|m| matches!(m, Move::Line { to, .. } if to[0] == 20.0 && to[1] == 10.0 && to[2] < 5.0));
+        assert!(inner <= tr || plunged, "the middle is cut: innermost ring {inner}");
+        assert!(distinct.windows(2).all(|w| w[1] - w[0] <= t.diameter * t.cutting.stepover + 1e-6), "rings a stepover apart");
+    }
+
+    #[test]
+    fn bad_holes_are_refused() {
+        let t = tool();
+        let ok = Hole { x: 0.0, y: 0.0, radius: 3.0, top: 5.0, bottom: 0.0 };
+        assert!(drill(&[], &Drill::default(), &t, 5.0).is_err());
+        assert!(drill(&[Hole { x: f64::NAN, ..ok }], &Drill::default(), &t, 5.0).is_err());
+        assert!(drill(&[Hole { top: -1.0, ..ok }], &Drill::default(), &t, 5.0).is_err());
+        assert!(drill(&[ok], &Drill { peck: -1.0, ..Drill::default() }, &t, 5.0).is_err());
+        assert!(drill(&[Hole { bottom: -50.0, ..ok }], &Drill::default(), &t, 5.0).is_err(), "deeper than the flutes");
     }
 
     #[test]

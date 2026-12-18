@@ -153,12 +153,56 @@ impl Pocket {
     }
 }
 
+/// Most holes one drilling operation cuts.
+pub const MAX_HOLES: usize = 1000;
+
+/// Drilling or boring: holes picked by their round walls. A tool as wide as the hole (or a drill)
+/// plunges, pecking when asked; a smaller end mill bores the hole in a helix, with more rings for a
+/// hole wider than twice the tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Drill {
+    /// The holes' round walls.
+    pub faces: Vec<FaceRef>,
+    /// Boring's turning: climb (anticlockwise, the default) or conventional.
+    pub direction: Direction,
+    /// The bottom below (negative) or above the hole's bottom (mm): -0.5 breaks through a through hole.
+    pub bottom_offset: f64,
+    /// Plunging only: the depth drilled between lifts to clear chips (mm); 0 drills in one go.
+    pub peck: f64,
+    /// Rapid moves run this far above the stock top (mm).
+    pub clearance: f64,
+}
+
+impl Default for Drill {
+    fn default() -> Self {
+        Self { faces: Vec::new(), direction: Direction::Climb, bottom_offset: 0.0, peck: 0.0, clearance: 5.0 }
+    }
+}
+
+impl Drill {
+    /// Refuses values the holes can't be cut with.
+    pub fn validate(&self) -> Result<()> {
+        if self.faces.is_empty() {
+            return Err(MachiningError::Invalid("drilling needs at least one hole".into()));
+        }
+        if self.faces.len() > MAX_HOLES {
+            return Err(MachiningError::Invalid(format!("one drilling operation cuts at most {MAX_HOLES} holes")));
+        }
+        if !(self.peck >= 0.0 && self.peck <= 100.0) {
+            return Err(MachiningError::Invalid("the peck depth must be between 0 and 100 mm".into()));
+        }
+        Contour { bottom_offset: self.bottom_offset, clearance: self.clearance, ..Contour::default() }.validate()
+    }
+}
+
 /// What an operation does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Kind {
     Contour(Contour),
     Pocket(Pocket),
+    Drill(Drill),
 }
 
 impl Kind {
@@ -166,14 +210,7 @@ impl Kind {
         match self {
             Kind::Contour(c) => c.validate(),
             Kind::Pocket(p) => p.validate(),
-        }
-    }
-
-    /// The face the operation follows.
-    pub fn face(&self) -> &FaceRef {
-        match self {
-            Kind::Contour(c) => &c.face,
-            Kind::Pocket(p) => &p.face,
+            Kind::Drill(d) => d.validate(),
         }
     }
 
@@ -182,6 +219,7 @@ impl Kind {
         match self {
             Kind::Contour(c) => c.clearance,
             Kind::Pocket(p) => p.clearance,
+            Kind::Drill(d) => d.clearance,
         }
     }
 
@@ -190,6 +228,7 @@ impl Kind {
         match self {
             Kind::Contour(_) => "Contour",
             Kind::Pocket(_) => "Pocket",
+            Kind::Drill(_) => "Drill",
         }
     }
 }

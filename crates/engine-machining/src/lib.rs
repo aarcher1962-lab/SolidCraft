@@ -125,7 +125,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&OPERATION_ADD_CONTRACT)
         .output(output_schema_for::<ops::OperationChanged>)
         .params(
-            "setup (id), tool (library tool id; a copy is kept), kind? (contour (default) | pocket: clears inside a floor face's outline, leaving islands), \
+            "setup (id), tool (library tool id; a copy is kept), kind? (contour (default) | pocket: clears inside a floor face's outline, leaving islands | drill: holes by their round walls), \
+             faces? (drill: [{body, index}] the holes' walls; default: every face picked), peck? (drill: mm between chip-clearing lifts, 0 none), \
              face? ({body, index}; default: the face picked in the design; flat and square to Z; a pocket's floor), \
              name?, side? (contours only: outside|inside|on), direction? (climb|conventional), bottom_offset? (mm below (-) or above the face), \
              stock_to_leave? (mm), clearance? (mm above the stock), tabs? (contours only: {count?, width?, height?}: holding tabs left on the deepest passes; count 0 for none) \
@@ -138,7 +139,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .contract(&OPERATION_EDIT_CONTRACT)
         .output(output_schema_for::<ops::OperationChanged>)
-        .params("operation (id), name?, tool? (library tool id, copied in), face?, side?, direction?, bottom_offset?, stock_to_leave?, clearance?, tabs? ({count?, width?, height?}) → operation, project"),
+        .params("operation (id), name?, tool? (library tool id, copied in), face?, side?, direction?, bottom_offset?, stock_to_leave?, clearance?, tabs? ({count?, width?, height?}), faces? (drill), peck? (drill) → operation, project"),
     CommandSpec::new("machining.operation.remove", "Remove Operation", solidcraft_engine::checked!("machining.operation.remove", ops::remove))
         .icon("delete")
         .read_only()

@@ -79,6 +79,30 @@ impl Profile {
 
 }
 
+/// A round hole square to Z: its centre, radius, and the heights of its top and bottom (mm).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Hole {
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+impl Hole {
+    /// Refuses a hole that isn't usable numbers, has no size, or is upside down.
+    pub fn validate(&self) -> Result<()> {
+        let all = [self.x, self.y, self.radius, self.top, self.bottom];
+        if !all.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORD) {
+            return Err(MachiningError::Invalid("a hole's position or size is not a usable number".into()));
+        }
+        if !(self.radius > 1e-3) || !(self.top >= self.bottom) {
+            return Err(MachiningError::Invalid("a hole needs a size and a top above its bottom".into()));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

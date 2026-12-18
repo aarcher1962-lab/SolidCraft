@@ -5,7 +5,7 @@ use cad_geom::det::{atan2, tan};
 use serde_json::{Value, json};
 use solidcraft_engine::params::bad;
 use solidcraft_engine::{Result, Sel, Session};
-use solidcraft_feature_machining::{FaceRef, Profile, Vertex};
+use solidcraft_feature_machining::{FaceRef, Hole, Profile, Vertex};
 use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::api::topology::TopoLoop;
 
@@ -26,6 +26,74 @@ pub fn selected_face(s: &mut Session) -> Option<FaceRef> {
     })?;
     let name = face_row(s, "machining.operation.add", &FaceRef { body: body.clone(), index, name: None }).ok().and_then(|row| row.get("name").and_then(Value::as_str).map(str::to_string));
     Some(FaceRef { body, index, name })
+}
+
+/// Every face picked in the design, named, in the order picked.
+pub fn selected_faces(s: &mut Session) -> Vec<FaceRef> {
+    let picked: Vec<(String, usize)> = s
+        .selection
+        .iter()
+        .filter_map(|sel| match sel {
+            Sel::Face { body, index, .. } => Some((body.clone(), *index)),
+            _ => None,
+        })
+        .take(solidcraft_feature_machining::operation::MAX_HOLES + 1)
+        .collect();
+    picked
+        .into_iter()
+        .map(|(body, index)| {
+            let name = face_row(s, "machining.operation.add", &FaceRef { body: body.clone(), index, name: None })
+                .ok()
+                .and_then(|row| row.get("name").and_then(Value::as_str).map(str::to_string));
+            FaceRef { body, index, name }
+        })
+        .collect()
+}
+
+/// The hole whose round wall is `face`: a cylinder square to Z whose surface faces its axis.
+pub fn hole(s: &mut Session, cmd: &str, face: &FaceRef) -> Result<Hole> {
+    let row = face_row(s, cmd, face)?;
+    if row.get("surface_type").and_then(Value::as_str) != Some("cylinder") {
+        return Err(bad(cmd, "pick a hole's round wall: drilling follows round holes"));
+    }
+    let index = row.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "the face has no index"))?;
+    let state = s.world_state()?;
+    let body = state.body(&face.body).ok_or_else(|| bad(cmd, format!("no body \"{}\"", face.body)))?;
+    let query = solidcraft_kernel::query::Query::of(&body.body);
+    let loops = query.face_loops(index).ok_or_else(|| bad(cmd, "the hole's edges could not be read"))?;
+    let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);
+    let mut circle: Option<(Vec3, f64)> = None;
+    let mut on_wall: Option<Vec3> = None;
+    for l in loops {
+        let TopoLoop::Edges(edges) = l else { continue };
+        for (edge, _) in edges.iter().take(10_000) {
+            let e = usize::try_from(*edge).map_err(|_| bad(cmd, "an edge number is out of range"))?;
+            for (_, p) in query.edge_points(e, SAG).unwrap_or_default() {
+                top = top.max(p.z);
+                bottom = bottom.min(p.z);
+                on_wall.get_or_insert(p);
+            }
+            if let Ok((centre, axis, radius)) = solidcraft_kernel::datum::edge_circle(&body.body, e) {
+                if axis.z.abs() < 1.0 - 1e-9 {
+                    return Err(bad(cmd, "pick a hole square to Z: the router drills straight down"));
+                }
+                if let Some((c, r)) = circle
+                    && (distance(Vec3 { z: c.z, ..centre }, c) > SAME || (r - radius).abs() > SAME)
+                {
+                    return Err(bad(cmd, "the hole's wall isn't one straight round hole"));
+                }
+                circle.get_or_insert((centre, radius));
+            }
+        }
+    }
+    let (centre, radius) = circle.ok_or_else(|| bad(cmd, "the hole's round edges could not be read"))?;
+    // The wall faces out of the material: towards the axis for a hole, away for a boss.
+    let p = on_wall.ok_or_else(|| bad(cmd, "the hole's wall has no points"))?;
+    let facing = query.face_uv(index, p, 1e-3).and_then(|uv| query.face_normal(index, uv)).map(|n| n.x * (p.x - centre.x) + n.y * (p.y - centre.y));
+    if facing.is_some_and(|f| f > 0.0) {
+        return Err(bad(cmd, "that round face is the outside of a boss, not a hole: pick a hole's wall"));
+    }
+    Ok(Hole { x: centre.x, y: centre.y, radius, top, bottom })
 }
 
 /// `model.faces`'s row for `face`: by its name when it has one (names survive a rebuild that

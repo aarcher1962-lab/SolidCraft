@@ -22,8 +22,8 @@ pub mod tools;
 
 pub use project::{FORMAT, MAX_SIDECAR_BYTES, Project, Setup, sidecar_path};
 pub use setup::{Bounds, OriginCorner, OriginHeight, Stock, WorkOrigin, to_work};
-pub use operation::{Contour, Direction, FaceRef, Kind, Operation, Pocket, Side, Tabs};
-pub use profile::{Profile, Vertex};
+pub use operation::{Contour, Direction, Drill, FaceRef, Kind, Operation, Pocket, Side, Tabs};
+pub use profile::{Hole, Profile, Vertex};
 pub use toolpath::{Move, Toolpath};
 pub use tools::{Cutting, Library, Shape, Tool};
 

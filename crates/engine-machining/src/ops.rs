@@ -6,7 +6,7 @@ use serde_json::Value;
 use solidcraft_engine::params::bad;
 use solidcraft_engine::{Result, Session};
 use solidcraft_feature_machining::toolpath::{self, Move};
-use solidcraft_feature_machining::{Contour, Direction, FaceRef, Kind, Operation, Pocket, Project, Side};
+use solidcraft_feature_machining::{Contour, Direction, Drill, FaceRef, Kind, Operation, Pocket, Project, Side};
 
 use crate::{ProjectReport, geometry, model_bounds, reply, report, store, tools};
 
@@ -15,7 +15,14 @@ use crate::{ProjectReport, geometry, model_bounds, reply, report, store, tools};
 #[serde(deny_unknown_fields)]
 pub struct AddParams {
     pub setup: u32,
-    /// What it cuts: a contour (default) or a pocket.
+    /// Drilling: every hole's round wall. Missing: every face picked in the design.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub faces: Option<Vec<FaceRef>>,
+    /// Drilling: the depth between lifts to clear chips (mm; 0 for none).
+    #[serde(default)]
+    pub peck: Option<f64>,
+    /// What it cuts: a contour (default), a pocket or drilling.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub kind: Option<OpKind>,
@@ -51,6 +58,7 @@ pub enum OpKind {
     #[default]
     Contour,
     Pocket,
+    Drill,
 }
 
 /// Holding-tab values to change; missing ones keep their value.
@@ -70,6 +78,12 @@ pub struct TabsChange {
 #[serde(deny_unknown_fields)]
 pub struct EditParams {
     pub operation: u32,
+    /// Drilling: the holes' round walls, replacing the operation's.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub faces: Option<Vec<FaceRef>>,
+    #[serde(default)]
+    pub peck: Option<f64>,
     #[serde(default)]
     pub name: Option<String>,
     /// A library tool to copy in, replacing the operation's copy.
@@ -158,6 +172,10 @@ pub(crate) fn compute(s: &mut Session, cmd: &str, op: &Operation, stock_top: f64
             let (outer, islands) = geometry::face_region(s, cmd, &p.face, true)?;
             toolpath::pocket(&outer, &islands, p, &op.tool, stock_top)
         }
+        Kind::Drill(d) => {
+            let holes = d.faces.iter().map(|f| geometry::hole(s, cmd, f)).collect::<Result<Vec<_>>>()?;
+            toolpath::drill(&holes, d, &op.tool, stock_top)
+        }
     }
     .map_err(|e| bad(cmd, format!("{}: {e}", op.name)))
 }
@@ -171,6 +189,7 @@ struct Changes {
     stock_to_leave: Option<f64>,
     clearance: Option<f64>,
     tabs: Option<TabsChange>,
+    peck: Option<f64>,
 }
 
 /// Applies `ch` to an operation's kind; refuses values its kind doesn't have.
@@ -191,6 +210,9 @@ fn apply(kind: &mut Kind, ch: &Changes) -> std::result::Result<(), String> {
             if let Some(v) = ch.side {
                 c.side = v;
             }
+            if ch.peck.is_some() {
+                return Err("only drilling pecks".into());
+            }
             set(&mut c.direction, &mut c.bottom_offset, &mut c.stock_to_leave, &mut c.clearance, ch);
         }
         Kind::Pocket(p) => {
@@ -200,7 +222,20 @@ fn apply(kind: &mut Kind, ch: &Changes) -> std::result::Result<(), String> {
             if ch.tabs.is_some() {
                 return Err("a pocket has no holding tabs: they are for contours that cut through".into());
             }
+            if ch.peck.is_some() {
+                return Err("only drilling pecks".into());
+            }
             set(&mut p.direction, &mut p.bottom_offset, &mut p.stock_to_leave, &mut p.clearance, ch);
+        }
+        Kind::Drill(d) => {
+            if ch.side.is_some() || ch.tabs.is_some() || ch.stock_to_leave.is_some() {
+                return Err("drilling has no cut side, holding tabs or stock to leave: holes are cut to their size".into());
+            }
+            if let Some(v) = ch.peck {
+                d.peck = v;
+            }
+            let mut leave = 0.0;
+            set(&mut d.direction, &mut d.bottom_offset, &mut leave, &mut d.clearance, ch);
         }
     }
     Ok(())
@@ -227,6 +262,7 @@ fn set_face(kind: &mut Kind, face: FaceRef) {
     match kind {
         Kind::Contour(c) => c.face = face,
         Kind::Pocket(p) => p.face = face,
+        Kind::Drill(d) => d.faces = vec![face],
     }
 }
 
@@ -237,17 +273,44 @@ fn parse<T: serde::de::DeserializeOwned>(cmd: &str, p: &Value) -> Result<T> {
 pub(crate) fn add(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "machining.operation.add";
     let a: AddParams = parse(CMD, p)?;
-    let pocket = a.kind == Some(OpKind::Pocket);
-    let face = match a.face {
-        Some(f) => f,
-        None if pocket => geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the pocket's flat floor first, then add the pocket"))?,
-        None => geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the flat face to cut round first, then add the contour"))?,
-    };
-    // Read the outline now, so a face that can't be cut is refused before anything is added.
-    geometry::face_profile(s, CMD, &face)?;
+    let what = a.kind.unwrap_or_default();
     let tool = tools::tool(CMD, a.tool)?;
-    let mut kind = if pocket { Kind::Pocket(Pocket { face, ..Pocket::default() }) } else { Kind::Contour(Contour { face, ..Contour::default() }) };
-    let changes = Changes { side: a.side, direction: a.direction, bottom_offset: a.bottom_offset, stock_to_leave: a.stock_to_leave, clearance: a.clearance, tabs: a.tabs };
+    let mut kind = if what == OpKind::Drill {
+        let faces = match (a.faces, a.face) {
+            (Some(f), _) => f,
+            (None, Some(f)) => vec![f],
+            (None, None) => geometry::selected_faces(s),
+        };
+        if faces.is_empty() {
+            return Err(bad(CMD, "select the holes' round walls first, then add the drilling"));
+        }
+        if faces.len() > solidcraft_feature_machining::operation::MAX_HOLES {
+            return Err(bad(CMD, format!("one drilling operation cuts at most {} holes", solidcraft_feature_machining::operation::MAX_HOLES)));
+        }
+        // Read every hole now, so a face that isn't one is refused before anything is added.
+        for f in &faces {
+            geometry::hole(s, CMD, f)?;
+        }
+        Kind::Drill(Drill { faces, ..Drill::default() })
+    } else {
+        let face = match a.face {
+            Some(f) => f,
+            None if what == OpKind::Pocket => geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the pocket's flat floor first, then add the pocket"))?,
+            None => geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the flat face to cut round first, then add the contour"))?,
+        };
+        // Read the outline now, so a face that can't be cut is refused before anything is added.
+        geometry::face_profile(s, CMD, &face)?;
+        if what == OpKind::Pocket { Kind::Pocket(Pocket { face, ..Pocket::default() }) } else { Kind::Contour(Contour { face, ..Contour::default() }) }
+    };
+    let changes = Changes {
+        side: a.side,
+        direction: a.direction,
+        bottom_offset: a.bottom_offset,
+        stock_to_leave: a.stock_to_leave,
+        clearance: a.clearance,
+        tabs: a.tabs,
+        peck: a.peck,
+    };
     apply(&mut kind, &changes).map_err(|e| bad(CMD, e))?;
     let model = model_bounds(s);
     let (operation, entry) = store::edit(s, CMD, |project: &mut Project| {
@@ -259,11 +322,35 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "machining.operation.edit";
     let e: EditParams = parse(CMD, p)?;
+    let drilling = store::with(s, CMD, |entry| Ok(entry.project.operation(e.operation).is_some_and(|(_, o)| matches!(o.kind, Kind::Drill(_)))))?;
     if let Some(face) = &e.face {
-        geometry::face_profile(s, CMD, face)?;
+        if drilling {
+            geometry::hole(s, CMD, face)?;
+        } else {
+            geometry::face_profile(s, CMD, face)?;
+        }
+    }
+    if let Some(faces) = &e.faces {
+        if !drilling {
+            return Err(bad(CMD, "only drilling takes a list of faces"));
+        }
+        if faces.is_empty() || faces.len() > solidcraft_feature_machining::operation::MAX_HOLES {
+            return Err(bad(CMD, "drilling needs between 1 and 1000 holes"));
+        }
+        for f in faces {
+            geometry::hole(s, CMD, f)?;
+        }
     }
     let tool = e.tool.map(|id| tools::tool(CMD, id)).transpose()?;
-    let changes = Changes { side: e.side, direction: e.direction, bottom_offset: e.bottom_offset, stock_to_leave: e.stock_to_leave, clearance: e.clearance, tabs: e.tabs };
+    let changes = Changes {
+        side: e.side,
+        direction: e.direction,
+        bottom_offset: e.bottom_offset,
+        stock_to_leave: e.stock_to_leave,
+        clearance: e.clearance,
+        tabs: e.tabs,
+        peck: e.peck,
+    };
     // Try the changes on a copy first, so a value its kind doesn't have changes nothing.
     let mut kind = store::with(s, CMD, |entry| {
         entry.project.operation(e.operation).map(|(_, o)| o.kind.clone()).ok_or_else(|| bad(CMD, format!("no operation {}", e.operation)))
@@ -281,6 +368,9 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 if let Some(face) = e.face {
                     set_face(&mut kind, face);
+                }
+                if let (Some(faces), Kind::Drill(d)) = (e.faces, &mut kind) {
+                    d.faces = faces;
                 }
                 op.kind = kind;
             })

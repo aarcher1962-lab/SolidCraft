@@ -82,6 +82,11 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - Arcs are `G2`/`G3` with `I`/`J` from the start. An arc whose radii differ by over 0.002 mm, or shorter than 0.01 mm, is written as `G1` (GRBL refuses the first and reads the second as a whole circle).
   - Lines stay under GRBL's 80 characters; comments are plain ASCII without brackets.
   - Bite 2's "a fixed block smaller than the model is refused" was not enforced on edit; `machining.setup.edit` now checks it.
+- **Drilling** (bite 7): `New Drill` takes every round hole wall in the selection (cylinder, axis along Z, circle edges). A boss side is refused. Maths in `toolpath::drill`.
+  - A tool within 0.05 mm of the hole plunges; a wider tool is refused; a narrower end mill bores. A drill never bores.
+  - Plunge: with a peck depth it lifts to stock top + 1 between pecks; 0 means one plunge. Depth counts to the tip (no drill-point allowance).
+  - Bore: a helix of half-turn arcs, pitch = the tool's stepdown, then one flat turn and a move to the centre. Holes wider than about twice the tool get rings stepping out by the stepover, innermost first, so no loose slug is left.
+  - Holes are cut nearest-next. In the post, helices are `G2`/`G3` with a `Z` word.
 - **Sidecar format 3** adds `operations` per setup. Setups and operations share one id sequence. Format 2 files load with no operations.
 
 ## Bites
@@ -91,7 +96,8 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 4. 2D Contour with toolpath preview. *(done)*
 5. GRBL post (first air cut). *(done)*
 6. Pocket. *(done)*
-7. Drilling/boring. 8. Adaptive clearing. 9. Simulation.
+7. Drilling/boring. *(done)*
+8. Adaptive clearing. 9. Simulation.
 
 ## Build notes
 - **Check the real app, not only tests.** The bite 1–3 tests read the ribbon table and passed while the real ribbon was fine, but the user's PC ran an old local `arlen` commit (6ce710c480, never pushed) because `git pull` stopped on the diverged branch. Ask for `git log -1 --oneline` when the app looks wrong.

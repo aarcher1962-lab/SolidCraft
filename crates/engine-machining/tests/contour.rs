@@ -227,3 +227,68 @@ fn a_pocket_clears_round_a_boss_and_over_a_hole() {
     // Round an island the cutter's centre stays 3 + r away; over a hole it comes closer.
     assert!(to_hole < 3.0 + r - 0.5, "the hole is no island: the floor is cleared over it; closest {to_hole}");
 }
+
+#[test]
+fn holes_are_drilled_or_bored_by_their_walls() {
+    let mut s = session();
+    s.execute("solid.box", &json!({"length": 60, "width": 40, "height": 10, "body_name": "Block"})).expect("box");
+    let measured = s.execute("machining.setup.add", &json!({})).expect("setup");
+    let min: Vec<f64> = serde_json::from_value(measured["project"]["model_box"]["min"].clone()).expect("min");
+    let max: Vec<f64> = serde_json::from_value(measured["project"]["model_box"]["max"].clone()).expect("max");
+    let (x0, y0) = (min[0], min[1]);
+    for (x, d) in [(10.0, 3.0), (20.0, 3.0), (40.0, 12.0)] {
+        s.execute("solid.cylinder", &json!({"diameter": d, "height": 10, "base": [x0 + x, y0 + 20.0, min[2]], "operation": "cut", "targets": ["Block"]})).expect("hole");
+    }
+    s.execute("solid.cylinder", &json!({"diameter": 6, "height": 3, "base": [x0 + 52.0, y0 + 8.0, max[2]], "operation": "join", "targets": ["Block"]})).expect("boss");
+    let faces = s.execute("model.faces", &json!({"body": "Block"})).expect("faces");
+    let walls: Vec<(f64, f64, u64)> = faces["faces"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|f| f["surface_type"] == "cylinder")
+        .filter_map(|f| Some((f["centroid"][0].as_f64()? - x0, f["area"].as_f64()?, f["index"].as_u64()?)))
+        .collect();
+    let wall = |x: f64| walls.iter().find(|w| (w.0 - x).abs() < 0.5).map(|w| json!({"body": "Block", "index": w.2})).expect("wall");
+
+    // The 3 mm drill (tool 6) drills the two small holes through, pecking.
+    let added = s
+        .execute(
+            "machining.operation.add",
+            &json!({"setup": 1, "tool": 6, "kind": "drill", "faces": [wall(10.0), wall(20.0)], "bottom_offset": -0.5, "peck": 3}),
+        )
+        .expect("drill");
+    assert_eq!(added["project"]["setups"][0]["operations"][0]["name"], "Drill 1");
+    let op = added["operation"].as_u64().expect("id");
+    let path = s.execute("machining.toolpath", &json!({"operation": op, "moves": true})).expect("toolpath");
+    let cuts: Vec<[f64; 3]> = path["moves"]
+        .as_array()
+        .expect("moves")
+        .iter()
+        .filter(|m| m["kind"] != "rapid")
+        .filter_map(|m| serde_json::from_value(m["to"].clone()).ok())
+        .collect();
+    assert!(cuts.iter().all(|p| ((p[0] - x0 - 10.0).abs() < 1e-6 || (p[0] - x0 - 20.0).abs() < 1e-6) && (p[1] - y0 - 20.0).abs() < 1e-6), "straight down the centres");
+    let lowest = cuts.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+    assert!((lowest - (min[2] - 0.5)).abs() < 1e-6, "through by 0.5 mm: {lowest}");
+    assert!(s.execute("machining.operation.edit", &json!({"operation": op, "stock_to_leave": 1})).is_err(), "no stock to leave in a hole");
+
+    // The 6 mm end mill (tool 2; the boss makes the stock 14 mm deep) bores the 12 mm hole in a
+    // helix; the drill can't.
+    let bored = s.execute("machining.operation.add", &json!({"setup": 1, "tool": 2, "kind": "drill", "faces": [wall(40.0)]})).expect("bore");
+    let op = bored["operation"].as_u64().expect("id");
+    let path = s.execute("machining.toolpath", &json!({"operation": op, "moves": true})).expect("toolpath");
+    let widest = path["moves"]
+        .as_array()
+        .expect("moves")
+        .iter()
+        .filter(|m| m["kind"] == "arc")
+        .filter_map(|m| Some(cad_geom::det::hypot(m["to"][0].as_f64()? - m["centre"][0].as_f64()?, m["to"][1].as_f64()? - m["centre"][1].as_f64()?)))
+        .fold(0.0_f64, f64::max);
+    assert!((widest - (6.0 - 3.0)).abs() < 1e-6, "the wall ring: {widest}");
+    let e = s.execute("machining.operation.edit", &json!({"operation": op, "tool": 6})).and_then(|_| s.execute("machining.toolpath", &json!({"operation": op})));
+    assert!(e.is_err_and(|e| e.to_string().contains("can't bore")));
+
+    // A boss's round side is no hole.
+    let boss = s.execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "kind": "drill", "faces": [wall(52.0)]})).expect_err("a boss");
+    assert!(boss.to_string().contains("boss"), "{boss}");
+}
