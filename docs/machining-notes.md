@@ -106,7 +106,7 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - The engine keeps the last simulation: moving forward carries on from where it stopped; moving back, or any change to the design or setup, starts again.
   - The viewport draws the stock as cut (body colour, cut surfaces tinted, columns drawn farthest first), the cutter, and a red cross at each problem. The card shows time, the operation, the volume removed and up to five warnings.
   - The test posts a contour, pocket, adaptive, bore and drill together and simulates them: no crashes or rubs, every floor at its height.
-  - Known limit: the card does not scroll when it is taller than the window, so on a short screen the Simulation row can fall below the bottom edge (move the card or make the window taller).
+  - The Machining and Tool Library cards scroll their rows when they would run past the window's bottom edge (`machining::scrolling`). The kit card only scrolls once it is taller than the whole window, but these cards open lower down, so their last rows used to fall off the screen.
 - **Sidecar format 3** adds `operations` per setup. Setups and operations share one id sequence. Format 2 files load with no operations.
 
 ## Bites

@@ -278,7 +278,10 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         ensure_path(app, op.id);
     }
     let summary = app.machining.path.as_ref().map(|p| match &p.summary {
-        Ok((passes, cut, minutes)) => Ok(tr!(app, "ui.machining.path_summary", passes = &passes.to_string(), length = &mm(*cut), minutes = &format!("{minutes:.1}")).to_string()),
+        Ok((passes, cut, minutes)) => {
+            Ok(tr!(app, "ui.machining.path_summary", passes = &passes.to_string(), length = &mm(*cut), minutes = &format!("{minutes:.1}"))
+                .to_string())
+        }
         Err(e) => Err(e.clone()),
     });
     let op_draft = app.machining.op_draft;
@@ -302,50 +305,58 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         .unwrap_or_default();
     let mut name_typed = false;
     let closed = ui_kit::Window::new(egui::Id::unique("sc_machining"), "list", TAB_LABEL).show_body(ctx, |ui| {
-        ui_kit::text(ui, &text.setups, ui_kit::Text::Heading("machining_setups"));
-        if all.is_empty() {
-            ui_kit::text(ui, &text.no_setups, ui_kit::Text::Note("machining_no_setups"));
-        }
-        if let Some(setup) = &setup {
-            let names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
-            let mut index = all.iter().position(|s| s.id == setup.id).unwrap_or(0);
-            if ui_kit::choice_row(ui, &text.setup, "machining_setup", &mut index, &names).changed()
-                && let Some(s) = all.get(index)
-            {
-                actions.push(Action::Select(s.id));
+        scrolling(ui, "machining_card", |ui| {
+            ui_kit::text(ui, &text.setups, ui_kit::Text::Heading("machining_setups"));
+            if all.is_empty() {
+                ui_kit::text(ui, &text.no_setups, ui_kit::Text::Note("machining_no_setups"));
             }
-            // Enter or leaving the field renames the setup; a blank name is refused and reverts.
-            let (enter, field) =
-                ui_kit::row(ui, &text.setup_name, |ui| ui_kit::text_field_reserving(ui, &mut name_edit, &setup.name, 0.0));
-            name_typed = field.changed();
-            if (enter || field.lost_focus()) && name_edit.trim() != setup.name {
-                actions.push(Action::Run("machining.setup.edit", json!({"setup": setup.id, "name": name_edit})));
+            if let Some(setup) = &setup {
+                let names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
+                let mut index = all.iter().position(|s| s.id == setup.id).unwrap_or(0);
+                if ui_kit::choice_row(ui, &text.setup, "machining_setup", &mut index, &names).changed()
+                    && let Some(s) = all.get(index)
+                {
+                    actions.push(Action::Select(s.id));
+                }
+                // Enter or leaving the field renames the setup; a blank name is refused and reverts.
+                let (enter, field) = ui_kit::row(ui, &text.setup_name, |ui| ui_kit::text_field_reserving(ui, &mut name_edit, &setup.name, 0.0));
+                name_typed = field.changed();
+                if (enter || field.lost_focus()) && name_edit.trim() != setup.name {
+                    actions.push(Action::Run("machining.setup.edit", json!({"setup": setup.id, "name": name_edit})));
+                }
             }
-        }
-        ui.horizontal(|ui| {
-            if ui_kit::button(ui, text.new_setup.as_str(), ui_kit::Button::Small).clicked() {
-                actions.push(Action::Run("machining.setup.add", json!({})));
+            ui.horizontal(|ui| {
+                if ui_kit::button(ui, text.new_setup.as_str(), ui_kit::Button::Small).clicked() {
+                    actions.push(Action::Run("machining.setup.add", json!({})));
+                }
+                if let Some(setup) = &setup
+                    && ui_kit::button(ui, text.remove_setup.as_str(), ui_kit::Button::Small).clicked()
+                {
+                    actions.push(Action::Run("machining.setup.remove", json!({"setup": setup.id})));
+                }
+            });
+            if let Some(setup) = &setup {
+                setup_fields(ui, &text, setup, &lines, draft, &mut new_draft, &mut actions);
             }
-            if let Some(setup) = &setup
-                && ui_kit::button(ui, text.remove_setup.as_str(), ui_kit::Button::Small).clicked()
-            {
-                actions.push(Action::Run("machining.setup.remove", json!({"setup": setup.id})));
+            if let Some(setup) = &setup {
+                let view = OpsView {
+                    setup,
+                    op: op.as_ref(),
+                    library: &library,
+                    summary: summary.as_ref(),
+                    draft: op_draft.as_ref(),
+                    posted: posted.as_deref(),
+                };
+                operation_fields(ui, &text, &view, &mut new_op_draft, &mut actions);
+                if !setup.operations.is_empty() {
+                    sim::fields(ui, &sim_text, setup.id, sim_view, &mut sim_actions);
+                }
             }
+            if let Some(error) = &error {
+                ui_kit::text(ui, error, ui_kit::Text::Error("machining_error"));
+            }
+            ui_kit::text(ui, &kept, ui_kit::Text::Note("machining_kept"));
         });
-        if let Some(setup) = &setup {
-            setup_fields(ui, &text, setup, &lines, draft, &mut new_draft, &mut actions);
-        }
-        if let Some(setup) = &setup {
-            let view = OpsView { setup, op: op.as_ref(), library: &library, summary: summary.as_ref(), draft: op_draft.as_ref(), posted: posted.as_deref() };
-            operation_fields(ui, &text, &view, &mut new_op_draft, &mut actions);
-            if !setup.operations.is_empty() {
-                sim::fields(ui, &sim_text, setup.id, sim_view, &mut sim_actions);
-            }
-        }
-        if let Some(error) = &error {
-            ui_kit::text(ui, error, ui_kit::Text::Error("machining_error"));
-        }
-        ui_kit::text(ui, &kept, ui_kit::Text::Note("machining_kept"));
     });
     app.machining.draft = new_draft;
     app.machining.op_draft = new_op_draft;
@@ -382,6 +393,14 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         app.machining.setup_name = None;
         app.machining.op_draft = None;
     }
+}
+
+/// A card's rows, scrolling when they would run past the window's bottom edge. The card's own
+/// body only scrolls once it is taller than the whole window, but the card starts lower down.
+pub(super) fn scrolling(ui: &mut egui::Ui, id: &str, body: impl FnOnce(&mut egui::Ui)) {
+    let t = solidcraft_theme::Tokens::get();
+    let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - t.space_24 * 2.0).max(t.control_height * 4.0);
+    egui::ScrollArea::vertical().id_salt(id).max_height(room).auto_shrink([false, true]).show(ui, body);
 }
 
 /// The card's words, read once a frame.
@@ -670,7 +689,15 @@ fn settings(kind: &Kind) -> (Option<Side>, Direction, Numbers) {
         Kind::Drill(d) => (
             None,
             d.direction,
-            Numbers { bottom_offset: d.bottom_offset, stock_to_leave: None, clearance: d.clearance, tabs: None, peck: Some(d.peck), load: None, level_depth: None },
+            Numbers {
+                bottom_offset: d.bottom_offset,
+                stock_to_leave: None,
+                clearance: d.clearance,
+                tabs: None,
+                peck: Some(d.peck),
+                load: None,
+                level_depth: None,
+            },
         ),
         Kind::Adaptive(a) => (
             None,
@@ -719,8 +746,11 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     }
     ui.horizontal(|ui| {
         // A new operation cuts with the chosen operation's tool, else the library's first.
-        let tool = view.op.map(|o| o.tool.id).filter(|id| view.library.iter().any(|(t, _)| t == id)).or_else(|| view.library.first().map(|(t, _)| *t));
-        for (label, kind) in [(&text.new_contour, "contour"), (&text.new_pocket, "pocket"), (&text.new_adaptive, "adaptive"), (&text.new_drill, "drill")] {
+        let tool =
+            view.op.map(|o| o.tool.id).filter(|id| view.library.iter().any(|(t, _)| t == id)).or_else(|| view.library.first().map(|(t, _)| *t));
+        for (label, kind) in
+            [(&text.new_contour, "contour"), (&text.new_pocket, "pocket"), (&text.new_adaptive, "adaptive"), (&text.new_drill, "drill")]
+        {
             if ui_kit::button(ui, label.as_str(), ui_kit::Button::Small).clicked() {
                 actions.push(match tool {
                     Some(tool) => Action::Run("machining.operation.add", json!({"setup": setup.id, "tool": tool, "kind": kind})),

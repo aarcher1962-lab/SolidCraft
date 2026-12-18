@@ -125,97 +125,99 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let mut draft_changed = false;
     let mut name_typed = false;
     let closed = ui_kit::Window::new(egui::Id::unique("sc_machining_tools"), "library", &title).show_body(ctx, |ui| {
-        if let Some(t) = &tool {
-            let names: Vec<&str> = all.iter().map(|t| t.name.as_str()).collect();
-            let mut index = all.iter().position(|x| x.id == t.id).unwrap_or(0);
-            if ui_kit::choice_row(ui, &w.tool, "machining_tool", &mut index, &names).changed()
-                && let Some(next) = all.get(index)
-            {
-                select = Some(next.id);
+        super::scrolling(ui, "machining_tools_card", |ui| {
+            if let Some(t) = &tool {
+                let names: Vec<&str> = all.iter().map(|t| t.name.as_str()).collect();
+                let mut index = all.iter().position(|x| x.id == t.id).unwrap_or(0);
+                if ui_kit::choice_row(ui, &w.tool, "machining_tool", &mut index, &names).changed()
+                    && let Some(next) = all.get(index)
+                {
+                    select = Some(next.id);
+                }
+            } else {
+                ui_kit::text(ui, &w.no_tools, ui_kit::Text::Note("machining_no_tools"));
             }
-        } else {
-            ui_kit::text(ui, &w.no_tools, ui_kit::Text::Note("machining_no_tools"));
-        }
-        ui.horizontal(|ui| {
-            if ui_kit::button(ui, w.new_tool.as_str(), ui_kit::Button::Small).clicked() {
-                action = Some(("machining.tools.add", json!({})));
+            ui.horizontal(|ui| {
+                if ui_kit::button(ui, w.new_tool.as_str(), ui_kit::Button::Small).clicked() {
+                    action = Some(("machining.tools.add", json!({})));
+                }
+                if let Some(t) = &tool
+                    && ui_kit::button(ui, w.remove_tool.as_str(), ui_kit::Button::Small).clicked()
+                {
+                    action = Some(("machining.tools.remove", json!({"tool": t.id})));
+                }
+            });
+            if let Some(error) = &error {
+                ui_kit::text(ui, error, ui_kit::Text::Error("machining_tool_error"));
             }
-            if let Some(t) = &tool
-                && ui_kit::button(ui, w.remove_tool.as_str(), ui_kit::Button::Small).clicked()
-            {
-                action = Some(("machining.tools.remove", json!({"tool": t.id})));
+            if let Some(kept) = &kept {
+                ui_kit::text(ui, kept, ui_kit::Text::Note("machining_tool_kept"));
+            }
+            let Some(t) = tool.as_mut() else {
+                return;
+            };
+            let (enter, typed) = ui_kit::text_row(ui, &w.name, &mut name, "");
+            name_typed = typed;
+            if enter {
+                let mut named = t.clone();
+                named.name = name.clone();
+                action = Some(("machining.tools.edit", send(&named)));
+            }
+            let kinds: Vec<&str> = w.kinds.iter().map(String::as_str).collect();
+            let mut kind = match t.shape {
+                Shape::FlatEndMill => 0,
+                Shape::BallEndMill => 1,
+                Shape::VBit { .. } => 2,
+                Shape::Drill { .. } => 3,
+            };
+            if ui_kit::choice_row(ui, &w.kind, "machining_tool_kind", &mut kind, &kinds).changed() {
+                let mut reshaped = t.clone();
+                reshaped.shape = match KINDS.get(kind).copied() {
+                    Some("ball_end_mill") => Shape::BallEndMill,
+                    Some("v_bit") => Shape::VBit { tip_angle: 90.0, tip_diameter: 0.0 },
+                    Some("drill") => Shape::Drill { point_angle: 118.0 },
+                    _ => Shape::FlatEndMill,
+                };
+                action = Some(("machining.tools.edit", send(&reshaped)));
+                return;
+            }
+            let mut fin = false;
+            let mut track = |r: egui::Response| {
+                draft_changed |= r.changed();
+                fin |= r.drag_stopped() || (r.changed() && !r.dragged());
+            };
+            ui_kit::text(ui, &w.geometry, ui_kit::Text::Heading("machining_tool_geometry"));
+            track(ui_kit::row(ui, &w.diameter, |ui| ui_kit::bounded_length_field(ui, &mut t.diameter, "mm", 3, 0.1..=50.0, 0.01)));
+            track(ui_kit::row(ui, &w.flutes, |ui| ui_kit::number_field(ui, &mut t.flutes, 1..=12, 0.05, "")));
+            track(ui_kit::row(ui, &w.flute_length, |ui| ui_kit::bounded_length_field(ui, &mut t.flute_length, "mm", 2, 0.1..=200.0, 0.1)));
+            track(ui_kit::row(ui, &w.stickout, |ui| ui_kit::bounded_length_field(ui, &mut t.stickout, "mm", 2, 0.1..=300.0, 0.1)));
+            match &mut t.shape {
+                Shape::VBit { tip_angle, tip_diameter } => {
+                    track(ui_kit::row(ui, &w.tip_angle, |ui| ui_kit::number_field(ui, tip_angle, 10.0..=170.0, 0.5, "°")));
+                    track(ui_kit::row(ui, &w.tip_diameter, |ui| ui_kit::bounded_length_field(ui, tip_diameter, "mm", 2, 0.0..=50.0, 0.01)));
+                }
+                Shape::Drill { point_angle } => {
+                    track(ui_kit::row(ui, &w.point_angle, |ui| ui_kit::number_field(ui, point_angle, 60.0..=180.0, 0.5, "°")));
+                }
+                Shape::FlatEndMill | Shape::BallEndMill => {}
+            }
+            ui_kit::text(ui, &w.feeds, ui_kit::Text::Heading("machining_tool_feeds"));
+            let c = &mut t.cutting;
+            track(ui_kit::row(ui, &w.spindle, |ui| ui_kit::number_field(ui, &mut c.spindle_rpm, 1.0..=60_000.0, 10.0, " rpm")));
+            track(ui_kit::row(ui, &w.feed, |ui| ui_kit::number_field(ui, &mut c.feed, 1.0..=20_000.0, 5.0, " mm/min")));
+            track(ui_kit::row(ui, &w.plunge, |ui| ui_kit::number_field(ui, &mut c.plunge_feed, 1.0..=20_000.0, 5.0, " mm/min")));
+            track(ui_kit::row(ui, &w.stepdown, |ui| ui_kit::bounded_length_field(ui, &mut c.stepdown, "mm", 2, 0.01..=200.0, 0.01)));
+            let mut percent = c.stepover * 100.0;
+            let r = ui_kit::row(ui, &w.stepover, |ui| ui_kit::number_field(ui, &mut percent, 1.0..=100.0, 0.5, " %"));
+            c.stepover = percent / 100.0;
+            track(r);
+            if let Some(summary) = &summary {
+                ui_kit::text(ui, summary, ui_kit::Text::Note("machining_tool_summary"));
+            }
+            if fin && action.is_none() {
+                action = Some(("machining.tools.edit", send(t)));
             }
         });
-        if let Some(error) = &error {
-            ui_kit::text(ui, error, ui_kit::Text::Error("machining_tool_error"));
-        }
-        if let Some(kept) = &kept {
-            ui_kit::text(ui, kept, ui_kit::Text::Note("machining_tool_kept"));
-        }
-        let Some(t) = tool.as_mut() else {
-            return;
-        };
-        let (enter, typed) = ui_kit::text_row(ui, &w.name, &mut name, "");
-        name_typed = typed;
-        if enter {
-            let mut named = t.clone();
-            named.name = name.clone();
-            action = Some(("machining.tools.edit", send(&named)));
-        }
-        let kinds: Vec<&str> = w.kinds.iter().map(String::as_str).collect();
-        let mut kind = match t.shape {
-            Shape::FlatEndMill => 0,
-            Shape::BallEndMill => 1,
-            Shape::VBit { .. } => 2,
-            Shape::Drill { .. } => 3,
-        };
-        if ui_kit::choice_row(ui, &w.kind, "machining_tool_kind", &mut kind, &kinds).changed() {
-            let mut reshaped = t.clone();
-            reshaped.shape = match KINDS.get(kind).copied() {
-                Some("ball_end_mill") => Shape::BallEndMill,
-                Some("v_bit") => Shape::VBit { tip_angle: 90.0, tip_diameter: 0.0 },
-                Some("drill") => Shape::Drill { point_angle: 118.0 },
-                _ => Shape::FlatEndMill,
-            };
-            action = Some(("machining.tools.edit", send(&reshaped)));
-            return;
-        }
-        let mut fin = false;
-        let mut track = |r: egui::Response| {
-            draft_changed |= r.changed();
-            fin |= r.drag_stopped() || (r.changed() && !r.dragged());
-        };
-        ui_kit::text(ui, &w.geometry, ui_kit::Text::Heading("machining_tool_geometry"));
-        track(ui_kit::row(ui, &w.diameter, |ui| ui_kit::bounded_length_field(ui, &mut t.diameter, "mm", 3, 0.1..=50.0, 0.01)));
-        track(ui_kit::row(ui, &w.flutes, |ui| ui_kit::number_field(ui, &mut t.flutes, 1..=12, 0.05, "")));
-        track(ui_kit::row(ui, &w.flute_length, |ui| ui_kit::bounded_length_field(ui, &mut t.flute_length, "mm", 2, 0.1..=200.0, 0.1)));
-        track(ui_kit::row(ui, &w.stickout, |ui| ui_kit::bounded_length_field(ui, &mut t.stickout, "mm", 2, 0.1..=300.0, 0.1)));
-        match &mut t.shape {
-            Shape::VBit { tip_angle, tip_diameter } => {
-                track(ui_kit::row(ui, &w.tip_angle, |ui| ui_kit::number_field(ui, tip_angle, 10.0..=170.0, 0.5, "°")));
-                track(ui_kit::row(ui, &w.tip_diameter, |ui| ui_kit::bounded_length_field(ui, tip_diameter, "mm", 2, 0.0..=50.0, 0.01)));
-            }
-            Shape::Drill { point_angle } => {
-                track(ui_kit::row(ui, &w.point_angle, |ui| ui_kit::number_field(ui, point_angle, 60.0..=180.0, 0.5, "°")));
-            }
-            Shape::FlatEndMill | Shape::BallEndMill => {}
-        }
-        ui_kit::text(ui, &w.feeds, ui_kit::Text::Heading("machining_tool_feeds"));
-        let c = &mut t.cutting;
-        track(ui_kit::row(ui, &w.spindle, |ui| ui_kit::number_field(ui, &mut c.spindle_rpm, 1.0..=60_000.0, 10.0, " rpm")));
-        track(ui_kit::row(ui, &w.feed, |ui| ui_kit::number_field(ui, &mut c.feed, 1.0..=20_000.0, 5.0, " mm/min")));
-        track(ui_kit::row(ui, &w.plunge, |ui| ui_kit::number_field(ui, &mut c.plunge_feed, 1.0..=20_000.0, 5.0, " mm/min")));
-        track(ui_kit::row(ui, &w.stepdown, |ui| ui_kit::bounded_length_field(ui, &mut c.stepdown, "mm", 2, 0.01..=200.0, 0.01)));
-        let mut percent = c.stepover * 100.0;
-        let r = ui_kit::row(ui, &w.stepover, |ui| ui_kit::number_field(ui, &mut percent, 1.0..=100.0, 0.5, " %"));
-        c.stepover = percent / 100.0;
-        track(r);
-        if let Some(summary) = &summary {
-            ui_kit::text(ui, summary, ui_kit::Text::Note("machining_tool_summary"));
-        }
-        if fin && action.is_none() {
-            action = Some(("machining.tools.edit", send(t)));
-        }
     });
     let card = &mut app.machining.tools;
     if draft_changed {

@@ -79,7 +79,8 @@ impl SimTexts {
             restart: tr!(app, "ui.machining.restart").to_string(),
             hide: tr!(app, "ui.machining.hide_simulation").to_string(),
             time: tr!(app, "ui.machining.time").to_string(),
-            summary: tr!(app, "ui.machining.sim_summary", minutes = "{minutes}", total = "{total}", operation = "{operation}", removed = "{removed}").to_string(),
+            summary: tr!(app, "ui.machining.sim_summary", minutes = "{minutes}", total = "{total}", operation = "{operation}", removed = "{removed}")
+                .to_string(),
             no_problems: tr!(app, "ui.machining.no_problems").to_string(),
             more: tr!(app, "ui.machining.more_warnings", count = "{count}").to_string(),
         }
