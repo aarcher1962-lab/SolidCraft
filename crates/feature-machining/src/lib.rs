@@ -17,6 +17,7 @@ pub mod post;
 pub mod profile;
 pub mod project;
 pub mod setup;
+pub mod sim;
 pub mod toolpath;
 pub mod tools;
 

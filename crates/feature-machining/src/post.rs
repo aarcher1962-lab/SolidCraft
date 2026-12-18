@@ -63,6 +63,9 @@ pub struct Program {
     pub lines: usize,
     /// Tool changes the operator makes (pauses), not counting the first tool.
     pub tool_changes: usize,
+    /// Every motion the program makes, in design coordinates, with the index of the operation
+    /// it belongs to: what the simulation replays, so it shows the program as written.
+    pub moves: Vec<(usize, Move)>,
 }
 
 /// A number as G-code writes it: three decimals, trailing zeros dropped, never `-0`.
@@ -95,6 +98,9 @@ struct Writer {
     /// The tip's position in work coordinates, once known.
     at: Option<[f64; 3]>,
     feed: Option<f64>,
+    /// The operation being written, and every motion so far (design coordinates).
+    operation: usize,
+    moves: Vec<(usize, Move)>,
 }
 
 impl Writer {
@@ -117,6 +123,17 @@ impl Writer {
         self.add_feed(&mut words, feed);
         self.line(words.join(" "));
         self.at = Some(to);
+        let design = self.to_design(to);
+        let motion = match (g, self.feed) {
+            ("G1", Some(feed)) => Move::Line { to: design, feed },
+            _ => Move::Rapid { to: design },
+        };
+        self.moves.push((self.operation, motion));
+    }
+
+    /// A work-coordinate point back in design coordinates.
+    fn to_design(&self, p: [f64; 3]) -> [f64; 3] {
+        [p[0] + self.origin[0], p[1] + self.origin[1], p[2] + self.origin[2]]
     }
 
     fn add_feed(&mut self, words: &mut Vec<String>, feed: Option<f64>) {
@@ -147,6 +164,7 @@ impl Writer {
 
     /// `G2`/`G3` about `centre` (design XY), or a straight cut when the arc is doubtful.
     fn arc(&mut self, to: [f64; 3], centre: [f64; 2], anticlockwise: bool, feed: f64) {
+        let design_centre = centre;
         let centre = [centre[0] - self.origin[0], centre[1] - self.origin[1]];
         let Some(from) = self.at else {
             self.straight("G1", to, Some(feed));
@@ -171,6 +189,8 @@ impl Writer {
         self.add_feed(&mut words, Some(feed));
         self.line(words.join(" "));
         self.at = Some(to);
+        let design = self.to_design(to);
+        self.moves.push((self.operation, Move::Arc { to: design, centre: design_centre, anticlockwise, feed }));
     }
 }
 
@@ -198,7 +218,7 @@ pub fn grbl(input: &PostInput) -> Result<Program> {
 
     let origin = input.origin;
     let safe = input.safe_z - origin[2];
-    let mut w = Writer { out: Vec::new(), origin, at: None, feed: None };
+    let mut w = Writer { out: Vec::new(), origin, at: None, feed: None, operation: 0, moves: Vec::new() };
     w.line(comment(&format!("SolidCraft for GRBL 1.1f: {}", input.title)));
     for note in input.zero_notes {
         w.line(comment(note));
@@ -214,7 +234,8 @@ pub fn grbl(input: &PostInput) -> Result<Program> {
     let mut previous: Option<&Tool> = None;
     let mut speed: Option<f64> = None;
     let mut tool_changes = 0;
-    for op in input.operations {
+    for (index, op) in input.operations.iter().enumerate() {
+        w.operation = index;
         let tool = op.tool;
         w.line(comment(&format!("{}: {}", op.name, tool.name)));
         if let Some(before) = previous
@@ -249,7 +270,7 @@ pub fn grbl(input: &PostInput) -> Result<Program> {
     let lines = w.out.len();
     let mut text = w.out.join("\n");
     text.push('\n');
-    Ok(Program { text, lines, tool_changes })
+    Ok(Program { text, lines, tool_changes, moves: w.moves })
 }
 
 impl Writer {

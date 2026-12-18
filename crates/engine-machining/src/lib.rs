@@ -17,6 +17,7 @@ use solidcraft_feature_machining::{Bounds, Operation, Project, Stock, WorkOrigin
 pub mod geometry;
 pub mod ops;
 pub mod post;
+pub mod simulate;
 pub mod store;
 pub mod tools;
 
@@ -34,6 +35,7 @@ const OPERATION_EDIT_CONTRACT: TypedContract<ops::EditParams> = TypedContract::n
 const OPERATION_REMOVE_CONTRACT: TypedContract<ops::RemoveParams> = TypedContract::new();
 const TOOLPATH_CONTRACT: TypedContract<ops::ToolpathParams> = TypedContract::new();
 const POST_CONTRACT: TypedContract<post::PostParams> = TypedContract::new();
+const SIMULATE_CONTRACT: TypedContract<simulate::SimulateParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.project", "Machining Project", solidcraft_engine::checked!("machining.project", project))
@@ -171,6 +173,20 @@ pub static COMMANDS: &[CommandSpec] = &[
             "setup (id), path? (file to write; default `<design>-<setup>.nc` beside the saved design), text? (also return the program) \
              → file, lines, operations, tool_changes, minutes, text?. G-code for GRBL 1.1f in the setup's work coordinates: \
              no M6 (a new cutter pauses with M0), no canned cycles, G2/G3 arcs",
+        ),
+    CommandSpec::new("machining.simulate", "Simulate", solidcraft_engine::checked!("machining.simulate", simulate::simulate))
+        .icon("play")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&SIMULATE_CONTRACT)
+        .output(output_schema_for::<simulate::SimulateReport>)
+        .params(
+            "setup (id), minutes? (into the program; default the end), cells? (height-map columns, default about a million), \
+             side? (columns along the returned map's longer side, default 160, at most 1000) → minutes, total_minutes, operation, \
+             operation_name, position (tip), tool_radius, removed, stock_volume (mm³), stock_top, stock_bottom, \
+             warnings ({kind: rapid_into_stock|above_flutes, operation, at, depth, minutes, text}), warning_count, detail (mm), \
+             heights ({x0, y0, cell, nx, ny, z: row by row}). Replays the posted program against the stock",
         ),
 ];
 

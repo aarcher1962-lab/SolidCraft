@@ -12,6 +12,7 @@ use solidcraft_feature_machining::{Bounds, Direction, Kind, Operation, OriginCor
 
 use crate::{SolveApp, ui_kit};
 
+mod sim;
 mod tools;
 
 /// The ribbon tab's registry name.
@@ -68,6 +69,8 @@ pub struct Machining {
     path: Option<PathView>,
     /// What the last post wrote, worded for the card.
     posted: Option<String>,
+    /// The simulation being shown, if any.
+    sim: Option<sim::SimView>,
 }
 
 /// A toolpath as the card keeps it: what it was made for, its strokes and its summary.
@@ -249,6 +252,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let report = app.machining.report.clone().unwrap_or(Value::Null);
     let all = setups(&report);
     let setup = chosen(app, &all);
+    sim::forget_stale(app, setup.as_ref().map(|s| s.id));
+    sim::tick(app, ctx);
     let sidecar = report.get("sidecar").and_then(Value::as_str).map(str::to_string);
     let saved = report.get("saved").and_then(Value::as_bool).unwrap_or(true);
     let kept = match (&sidecar, saved) {
@@ -282,6 +287,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let error = app.machining.error.clone();
     let draft = app.machining.draft;
     let mut actions: Vec<Action> = Vec::new();
+    let mut sim_actions: Vec<sim::SimAction> = Vec::new();
+    let sim_text = sim::SimTexts::new(app);
+    let sim_view = app.machining.sim.as_ref();
     let mut new_draft = draft;
     // The name field shows what is being typed, else the setup's own name (Setup N to start).
     let mut name_edit = app
@@ -330,6 +338,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         if let Some(setup) = &setup {
             let view = OpsView { setup, op: op.as_ref(), library: &library, summary: summary.as_ref(), draft: op_draft.as_ref(), posted: posted.as_deref() };
             operation_fields(ui, &text, &view, &mut new_op_draft, &mut actions);
+            if !setup.operations.is_empty() {
+                sim::fields(ui, &sim_text, setup.id, sim_view, &mut sim_actions);
+            }
         }
         if let Some(error) = &error {
             ui_kit::text(ui, error, ui_kit::Text::Error("machining_error"));
@@ -338,6 +349,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     });
     app.machining.draft = new_draft;
     app.machining.op_draft = new_op_draft;
+    sim::apply(app, sim_actions);
     if name_typed && let Some(setup) = &setup {
         app.machining.setup_name = Some((setup.id, name_edit));
     }
@@ -353,6 +365,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 app.machining.op_draft = None;
             }
             Action::Run(id, params) => {
+                app.machining.sim = None;
                 app.machining.draft = None;
                 app.machining.setup_name = None;
                 app.machining.op_draft = None;
@@ -364,6 +377,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if closed {
         app.machining.open = false;
+        app.machining.sim = None;
         app.machining.draft = None;
         app.machining.setup_name = None;
         app.machining.op_draft = None;
@@ -846,7 +860,10 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
         return;
     };
     let t = solidcraft_theme::Tokens::get();
-    if let Some(path) = &app.machining.path {
+    let simulated = app.machining.sim.as_ref().filter(|s| s.setup == setup.id);
+    if let Some(sim) = simulated {
+        sim::paint(sim, painter, proj);
+    } else if let Some(path) = &app.machining.path {
         // Cuts in the sketch colour (the stock box is the accent), rapids thin and dim.
         let cut = egui::Stroke::new(1.5, t.sketch_accent);
         let rapid = egui::Stroke::new(1.0, t.text_dim);

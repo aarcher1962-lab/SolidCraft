@@ -255,6 +255,30 @@ fn a_pocket_clears_round_a_boss_and_over_a_hole() {
     assert!(off_boss >= 5.0 + r - 0.06, "the cutter stays a radius off the boss: {off_boss}");
     let inside = floor_points.iter().all(|p| p[0] >= min[0] + r - 1e-6 && p[0] <= max[0] - r + 1e-6 && p[1] >= min[1] + r - 1e-6 && p[1] <= max[1] - r + 1e-6);
     assert!(inside, "the cutter's centre stays a radius inside the walls");
+
+    // The posted program, pocket then adaptive, replayed against the stock: no crash, no rub,
+    // and the floor cut down to its height round the boss.
+    let whole = s.execute("machining.simulate", &json!({"setup": 1, "cells": 200000})).expect("simulates");
+    assert_eq!(whole["warning_count"], 0, "{}", whole["warnings"]);
+    let total = whole["total_minutes"].as_f64().expect("total");
+    assert!((whole["minutes"].as_f64().expect("minutes") - total).abs() < 1e-9);
+    assert!(whole["removed"].as_f64().expect("removed") > 0.0);
+    let map = &whole["heights"];
+    let (nx, ny) = (map["nx"].as_u64().expect("nx"), map["ny"].as_u64().expect("ny"));
+    assert!(nx.max(ny) <= 160 && map["z"].as_array().map(Vec::len) == Some((nx * ny) as usize));
+    let lowest = map["z"].as_array().expect("z").iter().filter_map(Value::as_f64).fold(f64::INFINITY, f64::min);
+    assert!((lowest - top).abs() < 1e-3, "the floor is cut to {top}, lowest {lowest}");
+    // Halfway, then on to the end: the kept replay carries on and ends the same.
+    let half = s.execute("machining.simulate", &json!({"setup": 1, "cells": 200000, "minutes": total / 2.0})).expect("halfway");
+    assert!(half["removed"].as_f64().expect("removed") < whole["removed"].as_f64().expect("removed"));
+    let again = s.execute("machining.simulate", &json!({"setup": 1, "cells": 200000})).expect("to the end");
+    assert!((again["removed"].as_f64().expect("removed") - whole["removed"].as_f64().expect("removed")).abs() < 1e-6 * total.max(1.0) * 1e3);
+    for bad in [json!({"setup": 99}), json!({"setup": 1, "minutes": "soon"}), json!({"setup": 1, "side": -1}), json!({})] {
+        assert!(s.execute("machining.simulate", &bad).is_err(), "{bad}");
+    }
+    let tiny = s.execute("machining.simulate", &json!({"setup": 1, "side": 0, "cells": 1, "minutes": -5})).expect("clamped, not refused");
+    assert_eq!(tiny["minutes"], 0.0);
+
     let too_wide = s.execute("machining.operation.edit", &json!({"operation": adaptive, "load": 3.0})).expect("edits");
     assert_eq!(too_wide["project"]["setups"][0]["operations"][1]["load"], 3.0);
     let refused = s.execute("machining.toolpath", &json!({"operation": adaptive})).expect_err("over half the tool");

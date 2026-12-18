@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use solidcraft_engine::params::bad;
 use solidcraft_engine::{Result, Session};
-use solidcraft_feature_machining::post::{self, PostInput, PostOperation};
-use solidcraft_feature_machining::{OriginCorner, OriginHeight, Setup, WorkOrigin};
+use solidcraft_feature_machining::post::{self, PostInput, PostOperation, Program};
+use solidcraft_feature_machining::{Bounds, OriginCorner, OriginHeight, Setup, Toolpath, WorkOrigin};
 
 use crate::{model_bounds, ops, reply, store};
 
@@ -81,28 +81,32 @@ fn zero_notes(origin: &WorkOrigin, at: [f64; 3]) -> Vec<String> {
     ]
 }
 
-pub(crate) fn post(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "machining.post";
-    let params: PostParams = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
-    let setup: Setup = store::with(s, CMD, |entry| {
-        entry.project.setups.iter().find(|x| x.id == params.setup).cloned().ok_or_else(|| bad(CMD, format!("no setup {}", params.setup)))
+/// A setup's program as the post writes it, with what it was made from.
+pub(crate) struct Posted {
+    pub setup: Setup,
+    /// The stock box (design coordinates).
+    pub stock: Bounds,
+    /// Each operation's toolpath, in the setup's order.
+    pub paths: Vec<Toolpath>,
+    pub program: Program,
+}
+
+/// The setup's program, worked out from the model as it is now.
+pub(crate) fn program(s: &mut Session, cmd: &str, setup: u32) -> Result<Posted> {
+    let setup: Setup = store::with(s, cmd, |entry| {
+        entry.project.setups.iter().find(|x| x.id == setup).cloned().ok_or_else(|| bad(cmd, format!("no setup {setup}")))
     })?;
     if setup.operations.is_empty() {
-        return Err(bad(CMD, format!("{} has no operations to post", setup.name)));
+        return Err(bad(cmd, format!("{} has no operations", setup.name)));
     }
-    let file = match (&params.path, s.path.as_deref()) {
-        (Some(path), _) if !path.trim().is_empty() => PathBuf::from(path),
-        (_, Some(design)) => default_file(Path::new(design), &setup.name).ok_or_else(|| bad(CMD, "the design's file name can't name a program"))?,
-        _ => return Err(bad(CMD, "save the design first: the program is written beside it (or give `path`)")),
-    };
     let model = model_bounds(s);
-    let stock = setup.stock.place(model).map_err(|e| bad(CMD, format!("the setup's stock can't be placed: {e}")))?;
+    let stock = setup.stock.place(model).map_err(|e| bad(cmd, format!("the setup's stock can't be placed: {e}")))?;
     let origin = setup.origin.point(&stock);
     let mut paths = Vec::with_capacity(setup.operations.len());
     let mut safe_z = stock.max[2];
     for op in &setup.operations {
         safe_z = safe_z.max(stock.max[2] + op.kind.clearance());
-        paths.push(ops::compute(s, CMD, op, stock.max[2])?);
+        paths.push(ops::compute(s, cmd, op, stock.max[2])?);
     }
     let operations: Vec<PostOperation> =
         setup.operations.iter().zip(&paths).map(|(op, path)| PostOperation { name: &op.name, tool: &op.tool, path }).collect();
@@ -110,7 +114,19 @@ pub(crate) fn post(s: &mut Session, p: &Value) -> Result<Value> {
     let title = format!("{design}, {}", setup.name);
     let notes = zero_notes(&setup.origin, origin);
     let program = post::grbl(&PostInput { title: &title, zero_notes: &notes, origin, safe_z, operations: &operations })
-        .map_err(|e| bad(CMD, e.to_string()))?;
+        .map_err(|e| bad(cmd, e.to_string()))?;
+    Ok(Posted { setup, stock, paths, program })
+}
+
+pub(crate) fn post(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "machining.post";
+    let params: PostParams = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let Posted { setup, paths, program, .. } = program(s, CMD, params.setup)?;
+    let file = match (&params.path, s.path.as_deref()) {
+        (Some(path), _) if !path.trim().is_empty() => PathBuf::from(path),
+        (_, Some(design)) => default_file(Path::new(design), &setup.name).ok_or_else(|| bad(CMD, "the design's file name can't name a program"))?,
+        _ => return Err(bad(CMD, "save the design first: the program is written beside it (or give `path`)")),
+    };
     if program.text.len() > MAX_PROGRAM_BYTES {
         return Err(bad(CMD, "the program is too large to write"));
     }
@@ -121,7 +137,7 @@ pub(crate) fn post(s: &mut Session, p: &Value) -> Result<Value> {
             setup: setup.id,
             file: file.display().to_string(),
             lines: program.lines,
-            operations: operations.len(),
+            operations: setup.operations.len(),
             tool_changes: program.tool_changes,
             minutes: paths.iter().map(|p| p.minutes).sum(),
             text: params.text.then_some(program.text),

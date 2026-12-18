@@ -2,7 +2,7 @@
 //! them into G-code in the setup's work coordinates.
 
 use cavalier_contours::polyline::{PlineSource, PlineSourceMut, Polyline, seg_arc_radius_and_center, seg_length};
-use cad_geom::det::{acos, atan2, cos, hypot, sin};
+use cad_geom::det::{atan2, cos, hypot, sin};
 use cavalier_contours::polyline::PlineVertex;
 use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
 use serde::{Deserialize, Serialize};
@@ -608,26 +608,11 @@ pub fn preview(path: &Toolpath, sag: f64) -> Vec<(bool, Vec<[f64; 3]>)> {
     for m in &path.moves {
         let rapid = matches!(m, Move::Rapid { .. });
         let mut points = Vec::new();
-        if let (Move::Arc { to, centre, anticlockwise, .. }, Some(from)) = (m, at) {
-            let r = hypot(from[0] - centre[0], from[1] - centre[1]);
-            let a0 = atan2(from[1] - centre[1], from[0] - centre[0]);
-            let a1 = atan2(to[1] - centre[1], to[0] - centre[0]);
-            let mut sweep = a1 - a0;
-            if *anticlockwise && sweep <= 0.0 {
-                sweep += std::f64::consts::TAU;
-            } else if !*anticlockwise && sweep >= 0.0 {
-                sweep -= std::f64::consts::TAU;
-            }
-            let step = if r > sag { 2.0 * acos(1.0 - sag / r) } else { std::f64::consts::FRAC_PI_2 };
-            let n = (sweep.abs() / step.max(1e-3)).ceil().clamp(1.0, 720.0) as usize;
-            for i in 1..n {
-                let a = a0 + sweep * i as f64 / n as f64;
-                // A helix descends evenly as it turns.
-                let z = from[2] + (to[2] - from[2]) * i as f64 / n as f64;
-                points.push([centre[0] + r * cos(a), centre[1] + r * sin(a), z]);
-            }
+        match (m, at) {
+            // A helix descends evenly as it turns.
+            (Move::Arc { to, centre, anticlockwise, .. }, Some(from)) => points.extend(crate::sim::arc_points(from, *to, *centre, *anticlockwise, sag)),
+            _ => points.push(m.to()),
         }
-        points.push(m.to());
         match out.last_mut() {
             Some((was_rapid, run)) if *was_rapid == rapid => run.extend(points),
             _ => {

@@ -99,6 +99,14 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 - **Sidecar format 5** adds the `adaptive` operation kind (format 4: pockets, drilling, tabs).
 - **Renamed from CamCraft to Machining** (after bite 8). The tab, card, strings (`ui.machining.*`), sidecar (`<stem>.machining.json`) and tool library folder (`Machining/`) all moved. Old files are still read: a `<stem>.camcraft.json` is loaded when the new sidecar is missing, and `CamCraft/tools.json` when the new library is missing; each is written under the new name at the next change and the old file is left alone. Upstream's own mentions of its planned CamCraft (ROADMAP, RFC 0001) are left untouched.
 - **Setup names** are edited in the card's Name row: Enter or leaving the field renames; a blank name is refused and the field goes back. New setups still start as "Setup N".
+- **Simulation** (bite 9): the card's Simulate button replays the setup's posted program against the stock (`machining.simulate`, maths in `sim.rs`). Play runs the whole job in 30 s; the Time slider jumps to any moment.
+  - The post records every motion it writes (`Program::moves`, design coordinates), and the simulation replays exactly that list, dog-leg rapids and moves between operations included: what is simulated is what goes to the router.
+  - The stock is a height map of columns (about 400,000 from the card, a million by default). Each move is swept with the cutter's real end: flat, ball, V-bit cone or drill point. Arcs become chords a quarter of a column off; ramps are cut as level steps 0.02 mm apart in height.
+  - It reports a rapid that takes over 0.05 mm of stock, and stock standing over 0.05 mm above the flutes where the cutter cuts (the shank would rub). Only columns well inside the cutter count, so grid slivers at its edge don't raise false alarms. The stock is checked across a whole stretch before it is cut, so a rapid ramping through stock is caught.
+  - The engine keeps the last simulation: moving forward carries on from where it stopped; moving back, or any change to the design or setup, starts again.
+  - The viewport draws the stock as cut (body colour, cut surfaces tinted, columns drawn farthest first), the cutter, and a red cross at each problem. The card shows time, the operation, the volume removed and up to five warnings.
+  - The test posts a contour, pocket, adaptive, bore and drill together and simulates them: no crashes or rubs, every floor at its height.
+  - Known limit: the card does not scroll when it is taller than the window, so on a short screen the Simulation row can fall below the bottom edge (move the card or make the window taller).
 - **Sidecar format 3** adds `operations` per setup. Setups and operations share one id sequence. Format 2 files load with no operations.
 
 ## Bites
@@ -110,7 +118,7 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 6. Pocket. *(done)*
 7. Drilling/boring. *(done)*
 8. Adaptive clearing. *(done)*
-9. Simulation.
+9. Simulation. *(done)*
 
 ## Build notes
 - **Check the real app, not only tests.** The bite 1–3 tests read the ribbon table and passed while the real ribbon was fine, but the user's PC ran an old local `arlen` commit (6ce710c480, never pushed) because `git pull` stopped on the diverged branch. Ask for `git log -1 --oneline` when the app looks wrong.
