@@ -2,8 +2,7 @@
   "en": {
     "CAMCRAFT": "CAMCRAFT",
     "CamCraft": "CamCraft",
-    "Project": "Project",
-    "Save": "Save",
+    "Setup": "Setup",
     "cmd.machining.project": "CamCraft Project",
     "cmd.machining.save": "Save CamCraft Project",
     "cmd.machining.setup.add": "New Setup",

@@ -21,12 +21,12 @@ pub const TAB: &str = "CAMCRAFT";
 pub const TAB_LABEL: &str = "CamCraft";
 
 /// Commands that open the CamCraft card when started from the ribbon (a program gets data).
-pub const OPENS_CARD: &[&str] = &["machining.project", "machining.save", "machining.setup.add", "machining.tools.list"];
+pub const OPENS_CARD: &[&str] = &["machining.project", "machining.tools.list"];
 
 /// Fork-only messages kept in English alone: the translation checks skip them (other languages
 /// fall back to English). CamCraft's own keys, and the fork's compact ribbon labels.
 const ENGLISH_ONLY_PREFIXES: &[&str] = &["cmd.machining.", "help.machining.", "ui.camcraft."];
-const ENGLISH_ONLY_KEYS: &[&str] = &["CAMCRAFT", "CamCraft", "McMaster", "Project", "Save"];
+const ENGLISH_ONLY_KEYS: &[&str] = &["CAMCRAFT", "CamCraft", "McMaster", "Setup"];
 
 /// Whether `key` is a fork-only message that has no translations by design.
 pub fn english_only(key: &str) -> bool {
@@ -56,6 +56,8 @@ pub struct CamCraft {
     draft: Option<(u32, Stock)>,
     /// The tool library card.
     tools: tools::ToolsCard,
+    /// The design (session and file) last seen, so a first save or Save As writes the project too.
+    seen_file: Option<(u64, Option<String>)>,
 }
 
 impl CamCraft {
@@ -102,11 +104,36 @@ fn run(app: &mut SolveApp, id: &str, params: &Value) {
             app.camcraft.reported_for = Some((app.session.uid, app.session.revision));
         }
         Err(e) => {
-            let text = e.to_string();
+            let text = plain_error(&e);
             app.set_status(text.clone(), true);
             app.camcraft.error = Some(text);
             refresh(app);
         }
+    }
+}
+
+/// A refusal in the card's words: a parameter refusal without the command id in front.
+fn plain_error(e: &solidcraft_engine::EngineError) -> String {
+    match e {
+        solidcraft_engine::EngineError::BadParams { msg, .. } => msg.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The CamCraft project saves with the design: edits are written straight away once the design
+/// has a file, so only the design's first save (or a Save As to a new file) is left to catch here.
+/// Only a project this session has used is written, so a design that never opened CamCraft gets
+/// no project file beside it.
+fn save_with_design(app: &mut SolveApp) {
+    let now = (app.session.uid, app.session.path.clone());
+    if app.camcraft.seen_file.as_ref() == Some(&now) {
+        return;
+    }
+    let before = app.camcraft.seen_file.replace(now.clone());
+    let same_design = before.is_some_and(|(uid, _)| uid == now.0);
+    let used = app.camcraft.reported_for.is_some_and(|(uid, _)| uid == now.0);
+    if same_design && used && now.1.is_some() {
+        run(app, "machining.save", &json!({}));
     }
 }
 
@@ -153,6 +180,7 @@ fn mm(v: f64) -> String {
 
 /// Draws the CamCraft card while it is open.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    save_with_design(app);
     tools::show(app, ctx);
     if !app.camcraft.open {
         return;

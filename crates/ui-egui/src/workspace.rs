@@ -949,7 +949,8 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     // CamCraft (fork-only, crates/ui-egui/src/camcraft): one panel a bite.
-    Section { tab: crate::camcraft::TAB, panel: "SETUP", promoted: 3, ids: &["machining.setup.add", "machining.project", "machining.save"] },
+    // One button opens the CamCraft card; New Setup is inside it, and the project saves with the design.
+    Section { tab: crate::camcraft::TAB, panel: "SETUP", promoted: 1, ids: &["machining.project"] },
     Section { tab: crate::camcraft::TAB, panel: "LIBRARY", promoted: 1, ids: &["machining.tools.list"] },
     Section { tab: "INSERT", panel: "LINKS", promoted: 2, ids: &["component.update_links", "component.break_link"] },
     // Notes (#1631) sit with Measure: both mark up the model where you point, for review.
@@ -1332,8 +1333,7 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("view.apply", "Restore View"),
     ("view.save", "Save View"),
     // CamCraft (fork-only)
-    ("machining.project", "Project"),
-    ("machining.save", "Save"),
+    ("machining.project", "Setup"),
 ];
 
 pub fn ribbon_button_label(command: &CommandSpec) -> &str {

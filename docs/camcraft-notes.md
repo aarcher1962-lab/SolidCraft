@@ -23,8 +23,12 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - A sidecar from a newer format is refused, not half-read.
 - **Project store**: kept in memory per session `uid`.
   - Once the design has a path, it is written after every change.
-  - Before the design's first save it lives in memory; the first save takes it along.
+  - Before the design's first save it lives in memory; the first save (or a Save As) writes it, from the card's frame hook `save_with_design`, but only if this session used CamCraft.
+  - So there is no Save button. `machining.save` stays a command for scripts.
 - **Ribbon**: "CamCraft" is a specialty tab after Weldments, hideable like Sheet Metal. Its label is the same in every language because it's a product name.
+  - Two buttons: **Setup** (`machining.project`, opens the card; New Setup is inside it) and **Tool Library**.
+  - Card refusals drop the engine's "invalid parameters for `cmd`:" prefix.
+  - Text fields use SolidCraft's shared kit, which types in a monospace font; left as is (changing it is an upstream kit change).
 - **English only**: CamCraft strings have no translations. `camcraft::english_only` exempts them from the two complete-catalog checks.
 - **Stock** (bite 2): either the model's box plus margins (side, top, bottom), or a fixed block centred on the model in XY with its bottom on the model's bottom.
   - The model box is the union of the `bbox` of every body from `inspect.measure` (exact geometry).
@@ -54,5 +58,10 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 6. Pocket. 7. Drilling/boring. 8. Adaptive clearing. 9. Simulation.
 
 ## Build notes
+- **Check the real app, not only tests.** The bite 1–3 tests read the ribbon table and passed while the real ribbon was fine, but the user's PC ran an old local `arlen` commit (6ce710c480, never pushed) because `git pull` stopped on the diverged branch. Ask for `git log -1 --oneline` when the app looks wrong.
+- To see the app here: build `target/debug/solidcraft`, install `libxkbcommon-x11-0`, run it under `Xvfb :99` with `--sample --control PORT`, and drive it with `ui.handles` / `ui.click` / `ui.screenshot`.
+- Keep one set of build flags. Each change of flags rebuilt ~1,300 crates (the debug app build took 57 min).
+- On the user's PC, iterate with `cargo run --profile profiling -p solidcraft` (no thin LTO at the final link); use `--release` only for the final build.
+- Windows "failed to remove file" at the end of a build: a SolidCraft window is still running the old exe.
 - In the cloud container, a `cargo check -p solidcraft-ui-egui --tests` takes about 3 min, and `cargo test -p solidcraft-feature-machining` about 30 s.
 - `target/debug/incremental` grew to 41 GB and filled the disk. Deleting it is safe; never run `cargo clean`.
