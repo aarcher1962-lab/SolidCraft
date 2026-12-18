@@ -6,7 +6,7 @@ use serde_json::Value;
 use solidcraft_engine::params::bad;
 use solidcraft_engine::{Result, Session};
 use solidcraft_feature_machining::toolpath::{self, Move};
-use solidcraft_feature_machining::{Contour, Direction, Drill, FaceRef, Kind, Operation, Pocket, Project, Side};
+use solidcraft_feature_machining::{Adaptive, Contour, Direction, Drill, FaceRef, Kind, Operation, Pocket, Project, Side};
 
 use crate::{ProjectReport, geometry, model_bounds, reply, report, store, tools};
 
@@ -22,7 +22,7 @@ pub struct AddParams {
     /// Drilling: the depth between lifts to clear chips (mm; 0 for none).
     #[serde(default)]
     pub peck: Option<f64>,
-    /// What it cuts: a contour (default), a pocket or drilling.
+    /// What it cuts: a contour (default), a pocket, drilling or adaptive clearing.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub kind: Option<OpKind>,
@@ -49,6 +49,12 @@ pub struct AddParams {
     /// Holding tabs: any of count, width, height (mm).
     #[serde(default)]
     pub tabs: Option<TabsChange>,
+    /// Adaptive clearing: the widest sideways bite (mm; 0 for a tenth of the tool).
+    #[serde(default)]
+    pub load: Option<f64>,
+    /// Adaptive clearing: the deepest level cut in one go (mm; 0 for twice the tool, within its flutes).
+    #[serde(default)]
+    pub level_depth: Option<f64>,
 }
 
 /// The kinds of operation `machining.operation.add` makes.
@@ -59,6 +65,7 @@ pub enum OpKind {
     Contour,
     Pocket,
     Drill,
+    Adaptive,
 }
 
 /// Holding-tab values to change; missing ones keep their value.
@@ -107,6 +114,12 @@ pub struct EditParams {
     /// Holding tabs: any of count, width, height (mm).
     #[serde(default)]
     pub tabs: Option<TabsChange>,
+    /// Adaptive clearing: the widest sideways bite (mm; 0 for a tenth of the tool).
+    #[serde(default)]
+    pub load: Option<f64>,
+    /// Adaptive clearing: the deepest level cut in one go (mm; 0 for twice the tool, within its flutes).
+    #[serde(default)]
+    pub level_depth: Option<f64>,
 }
 
 /// `machining.operation.remove`'s parameters.
@@ -176,6 +189,10 @@ pub(crate) fn compute(s: &mut Session, cmd: &str, op: &Operation, stock_top: f64
             let holes = d.faces.iter().map(|f| geometry::hole(s, cmd, f)).collect::<Result<Vec<_>>>()?;
             toolpath::drill(&holes, d, &op.tool, stock_top)
         }
+        Kind::Adaptive(a) => {
+            let (outer, islands) = geometry::face_region(s, cmd, &a.face, true)?;
+            toolpath::adaptive(&outer, &islands, a, &op.tool, stock_top)
+        }
     }
     .map_err(|e| bad(cmd, format!("{}: {e}", op.name)))
 }
@@ -190,10 +207,15 @@ struct Changes {
     clearance: Option<f64>,
     tabs: Option<TabsChange>,
     peck: Option<f64>,
+    load: Option<f64>,
+    level_depth: Option<f64>,
 }
 
 /// Applies `ch` to an operation's kind; refuses values its kind doesn't have.
 fn apply(kind: &mut Kind, ch: &Changes) -> std::result::Result<(), String> {
+    if (ch.load.is_some() || ch.level_depth.is_some()) && !matches!(kind, Kind::Adaptive(_)) {
+        return Err("only adaptive clearing has a load width and level depth".into());
+    }
     match kind {
         Kind::Contour(c) => {
             if let Some(t) = ch.tabs {
@@ -237,6 +259,24 @@ fn apply(kind: &mut Kind, ch: &Changes) -> std::result::Result<(), String> {
             let mut leave = 0.0;
             set(&mut d.direction, &mut d.bottom_offset, &mut leave, &mut d.clearance, ch);
         }
+        Kind::Adaptive(a) => {
+            if ch.side.is_some() {
+                return Err("adaptive clearing has no cut side: it clears inside its floor's outline".into());
+            }
+            if ch.tabs.is_some() {
+                return Err("adaptive clearing has no holding tabs: they are for contours that cut through".into());
+            }
+            if ch.peck.is_some() {
+                return Err("only drilling pecks".into());
+            }
+            if let Some(v) = ch.load {
+                a.load = v;
+            }
+            if let Some(v) = ch.level_depth {
+                a.level_depth = v;
+            }
+            set(&mut a.direction, &mut a.bottom_offset, &mut a.stock_to_leave, &mut a.clearance, ch);
+        }
     }
     Ok(())
 }
@@ -263,6 +303,7 @@ fn set_face(kind: &mut Kind, face: FaceRef) {
         Kind::Contour(c) => c.face = face,
         Kind::Pocket(p) => p.face = face,
         Kind::Drill(d) => d.faces = vec![face],
+        Kind::Adaptive(a) => a.face = face,
     }
 }
 
@@ -296,11 +337,18 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> Result<Value> {
         let face = match a.face {
             Some(f) => f,
             None if what == OpKind::Pocket => geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the pocket's flat floor first, then add the pocket"))?,
+            None if what == OpKind::Adaptive => {
+                geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the flat floor to clear first, then add the adaptive clearing"))?
+            }
             None => geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the flat face to cut round first, then add the contour"))?,
         };
         // Read the outline now, so a face that can't be cut is refused before anything is added.
         geometry::face_profile(s, CMD, &face)?;
-        if what == OpKind::Pocket { Kind::Pocket(Pocket { face, ..Pocket::default() }) } else { Kind::Contour(Contour { face, ..Contour::default() }) }
+        match what {
+            OpKind::Pocket => Kind::Pocket(Pocket { face, ..Pocket::default() }),
+            OpKind::Adaptive => Kind::Adaptive(Adaptive { face, ..Adaptive::default() }),
+            _ => Kind::Contour(Contour { face, ..Contour::default() }),
+        }
     };
     let changes = Changes {
         side: a.side,
@@ -310,6 +358,8 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> Result<Value> {
         clearance: a.clearance,
         tabs: a.tabs,
         peck: a.peck,
+        load: a.load,
+        level_depth: a.level_depth,
     };
     apply(&mut kind, &changes).map_err(|e| bad(CMD, e))?;
     let model = model_bounds(s);
@@ -350,6 +400,8 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         clearance: e.clearance,
         tabs: e.tabs,
         peck: e.peck,
+        load: e.load,
+        level_depth: e.level_depth,
     };
     // Try the changes on a copy first, so a value its kind doesn't have changes nothing.
     let mut kind = store::with(s, CMD, |entry| {

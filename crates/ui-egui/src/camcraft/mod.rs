@@ -373,6 +373,10 @@ struct Texts {
     new_contour: String,
     new_pocket: String,
     new_drill: String,
+    new_adaptive: String,
+    load: String,
+    level_depth: String,
+    automatic: String,
     peck: String,
     holes: String,
     remove_operation: String,
@@ -427,6 +431,10 @@ impl Texts {
             new_contour: tr!(app, "ui.camcraft.new_contour").to_string(),
             new_pocket: tr!(app, "ui.camcraft.new_pocket").to_string(),
             new_drill: tr!(app, "ui.camcraft.new_drill").to_string(),
+            new_adaptive: tr!(app, "ui.camcraft.new_adaptive").to_string(),
+            load: tr!(app, "ui.camcraft.load").to_string(),
+            level_depth: tr!(app, "ui.camcraft.level_depth").to_string(),
+            automatic: tr!(app, "ui.camcraft.automatic_note").to_string(),
             peck: tr!(app, "ui.camcraft.peck").to_string(),
             holes: tr!(app, "ui.camcraft.holes", count = "{count}").to_string(),
             remove_operation: tr!(app, "cmd.machining.operation.remove").to_string(),
@@ -584,6 +592,9 @@ struct Numbers {
     clearance: f64,
     tabs: Option<Tabs>,
     peck: Option<f64>,
+    /// Adaptive clearing: the load width and level depth (0 = automatic).
+    load: Option<f64>,
+    level_depth: Option<f64>,
 }
 
 /// An operation's side (contours only), direction and lengths.
@@ -592,16 +603,47 @@ fn settings(kind: &Kind) -> (Option<Side>, Direction, Numbers) {
         Kind::Contour(c) => (
             Some(c.side),
             c.direction,
-            Numbers { bottom_offset: c.bottom_offset, stock_to_leave: Some(c.stock_to_leave), clearance: c.clearance, tabs: Some(c.tabs), peck: None },
+            Numbers {
+                bottom_offset: c.bottom_offset,
+                stock_to_leave: Some(c.stock_to_leave),
+                clearance: c.clearance,
+                tabs: Some(c.tabs),
+                peck: None,
+                load: None,
+                level_depth: None,
+            },
         ),
         Kind::Pocket(p) => (
             None,
             p.direction,
-            Numbers { bottom_offset: p.bottom_offset, stock_to_leave: Some(p.stock_to_leave), clearance: p.clearance, tabs: None, peck: None },
+            Numbers {
+                bottom_offset: p.bottom_offset,
+                stock_to_leave: Some(p.stock_to_leave),
+                clearance: p.clearance,
+                tabs: None,
+                peck: None,
+                load: None,
+                level_depth: None,
+            },
         ),
-        Kind::Drill(d) => {
-            (None, d.direction, Numbers { bottom_offset: d.bottom_offset, stock_to_leave: None, clearance: d.clearance, tabs: None, peck: Some(d.peck) })
-        }
+        Kind::Drill(d) => (
+            None,
+            d.direction,
+            Numbers { bottom_offset: d.bottom_offset, stock_to_leave: None, clearance: d.clearance, tabs: None, peck: Some(d.peck), load: None, level_depth: None },
+        ),
+        Kind::Adaptive(a) => (
+            None,
+            a.direction,
+            Numbers {
+                bottom_offset: a.bottom_offset,
+                stock_to_leave: Some(a.stock_to_leave),
+                clearance: a.clearance,
+                tabs: None,
+                peck: None,
+                load: Some(a.load),
+                level_depth: Some(a.level_depth),
+            },
+        ),
     }
 }
 
@@ -618,7 +660,7 @@ struct OpsView<'a> {
     posted: Option<&'a str>,
 }
 
-/// The setup's operations: the list, New Contour and New Pocket, and the chosen operation's settings.
+/// The setup's operations: the list, the New buttons, and the chosen operation's settings.
 fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: &mut Option<(u32, Numbers)>, actions: &mut Vec<Action>) {
     let setup = view.setup;
     ui_kit::text(ui, &text.operations, ui_kit::Text::Heading("camcraft_operations"));
@@ -637,7 +679,7 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     ui.horizontal(|ui| {
         // A new operation cuts with the chosen operation's tool, else the library's first.
         let tool = view.op.map(|o| o.tool.id).filter(|id| view.library.iter().any(|(t, _)| t == id)).or_else(|| view.library.first().map(|(t, _)| *t));
-        for (label, kind) in [(&text.new_contour, "contour"), (&text.new_pocket, "pocket"), (&text.new_drill, "drill")] {
+        for (label, kind) in [(&text.new_contour, "contour"), (&text.new_pocket, "pocket"), (&text.new_adaptive, "adaptive"), (&text.new_drill, "drill")] {
             if ui_kit::button(ui, label.as_str(), ui_kit::Button::Small).clicked() {
                 actions.push(match tool {
                     Some(tool) => Action::Run("machining.operation.add", json!({"setup": setup.id, "tool": tool, "kind": kind})),
@@ -705,6 +747,11 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     if let Some(peck) = &mut c.peck {
         track(length_row(ui, &text.peck, peck, 0.0..=100.0));
     }
+    if let (Some(load), Some(level)) = (&mut c.load, &mut c.level_depth) {
+        track(length_row(ui, &text.load, load, 0.0..=100.0));
+        track(length_row(ui, &text.level_depth, level, 0.0..=500.0));
+        ui_kit::text(ui, &text.automatic, ui_kit::Text::Note("camcraft_automatic"));
+    }
     track(length_row(ui, &text.clearance, &mut c.clearance, 0.5..=500.0));
     if let Some(tabs) = &mut c.tabs {
         track(ui_kit::row(ui, &text.tabs, |ui| {
@@ -727,6 +774,12 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
             }
             if let Some(peck) = c.peck {
                 map.insert("peck".into(), json!(peck));
+            }
+            if let Some(load) = c.load {
+                map.insert("load".into(), json!(load));
+            }
+            if let Some(level) = c.level_depth {
+                map.insert("level_depth".into(), json!(level));
             }
         }
         actions.push(edit(changes));

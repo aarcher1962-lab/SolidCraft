@@ -226,6 +226,39 @@ fn a_pocket_clears_round_a_boss_and_over_a_hole() {
     let to_hole = floor_points.iter().map(|p| cad_geom::det::hypot(p[0] - (cx + 15.0), p[1] - cy)).fold(f64::INFINITY, f64::min);
     // Round an island the cutter's centre stays 3 + r away; over a hole it comes closer.
     assert!(to_hole < 3.0 + r - 0.5, "the hole is no island: the floor is cleared over it; closest {to_hole}");
+
+    // Adaptive clearing of the same floor: one 6 mm level (within twice the tool), the same islands.
+    let refused = s.execute("machining.operation.edit", &json!({"operation": op, "load": 1.0})).expect_err("a pocket has no load width");
+    assert!(refused.to_string().contains("only adaptive clearing"), "{refused}");
+    let added = s
+        .execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "kind": "adaptive", "face": {"body": "Block", "index": floor}, "load": 1.5}))
+        .expect("adaptive");
+    let ops = &added["project"]["setups"][0]["operations"];
+    assert_eq!(ops[1]["name"], "Adaptive 2", "numbered among the setup's operations");
+    assert_eq!(ops[1]["kind"], "adaptive");
+    let adaptive = added["operation"].as_u64().expect("id");
+    let refused = s.execute("machining.operation.edit", &json!({"operation": adaptive, "peck": 1.0})).expect_err("no pecks");
+    assert!(refused.to_string().contains("only drilling"), "{refused}");
+    let path = s.execute("machining.toolpath", &json!({"operation": adaptive})).expect("adaptive toolpath");
+    assert_eq!(path["passes"], 1, "6 mm in one level");
+    let floor_points: Vec<[f64; 3]> = path["preview"]
+        .as_array()
+        .expect("strokes")
+        .iter()
+        .filter(|s| s["rapid"] == false)
+        .flat_map(|s| s["points"].as_array().cloned().unwrap_or_default())
+        .filter_map(|p| serde_json::from_value::<[f64; 3]>(p).ok())
+        .filter(|p| (p[2] - top).abs() < 1e-9)
+        .collect();
+    assert!(floor_points.len() > 50);
+    let off_boss = floor_points.iter().map(|p| cad_geom::det::hypot(p[0] - (cx - 10.0), p[1] - cy)).fold(f64::INFINITY, f64::min);
+    assert!(off_boss >= 5.0 + r - 0.06, "the cutter stays a radius off the boss: {off_boss}");
+    let inside = floor_points.iter().all(|p| p[0] >= min[0] + r - 1e-6 && p[0] <= max[0] - r + 1e-6 && p[1] >= min[1] + r - 1e-6 && p[1] <= max[1] - r + 1e-6);
+    assert!(inside, "the cutter's centre stays a radius inside the walls");
+    let too_wide = s.execute("machining.operation.edit", &json!({"operation": adaptive, "load": 3.0})).expect("edits");
+    assert_eq!(too_wide["project"]["setups"][0]["operations"][1]["load"], 3.0);
+    let refused = s.execute("machining.toolpath", &json!({"operation": adaptive})).expect_err("over half the tool");
+    assert!(refused.to_string().contains("load width"), "{refused}");
 }
 
 #[test]

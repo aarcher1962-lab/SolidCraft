@@ -87,6 +87,16 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - Plunge: with a peck depth it lifts to stock top + 1 between pecks; 0 means one plunge. Depth counts to the tip (no drill-point allowance).
   - Bore: a helix of half-turn arcs, pitch = the tool's stepdown, then one flat turn and a move to the centre. Holes wider than about twice the tool get rings stepping out by the stepover, innermost first, so no loose slug is left.
   - Holes are cut nearest-next. In the post, helices are `G2`/`G3` with a `Z` word.
+- **Adaptive clearing** (bite 8): `New Adaptive` clears a floor like a pocket (same islands), but each sideways bite is kept to about the **load width** (default a tenth of the tool), so each **level** can be deep (default twice the tool, within its flutes). Maths in `toolpath/adaptive.rs`; a plan is made once in XY and cut at every level.
+  - A grid of cells (a sixth of the load, at most a 24th of the tool) records what is still uncut. Each walk steps an eighth of the tool at a time along the edge of the material, trying directions from the most into the material to the least, and takes the first whose newly cut area per mm is under 0.9 of the load (the grid's error margin). Simulated on a fine grid in the tests, full-depth bites stay within about 1.2 of the load.
+  - The cutter's centre is checked against the exact offset outline (with a margin for the chord between steps), so walls and islands are never touched.
+  - Entry: a helix (radius up to 0.9 of the tool's radius, one stepdown a turn, then a flat turn) where there is most room; a straight plunge where there is no room for one.
+  - Between walks: through cleared space at the cutting depth when the way is clear; otherwise a hop. A hop whose straight line stays inside the reach outline lifts only 0.5 mm above the level's top, and drops fast to 0.5 mm above the level when the spot is already clear; others lift 1 mm above the stock.
+  - A walk that finds only scraps is taken back out of the plan, and its start isn't tried again.
+  - The walks leave a strip a load wide along the walls; each level ends with a pass round every wall and island. Where that pass would bite wider than 1.2 loads (corners), rings a load further in go first; a ring that would still bite wider than 1.5 loads is cut in the tool's stepdown passes (bites up to about 0.6 of the tool, 1 mm deep).
+  - The search for the next spot runs on a coarse grid (an eighth of the tool) with half a cell of slack, which keeps the sample plate's plan under a second in a release build.
+  - Drills and V-bits are refused; loads outside 2–50 % of the tool are refused (wider: use a pocket).
+- **Sidecar format 5** adds the `adaptive` operation kind (format 4: pockets, drilling, tabs).
 - **Sidecar format 3** adds `operations` per setup. Setups and operations share one id sequence. Format 2 files load with no operations.
 
 ## Bites
@@ -97,7 +107,8 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 5. GRBL post (first air cut). *(done)*
 6. Pocket. *(done)*
 7. Drilling/boring. *(done)*
-8. Adaptive clearing. 9. Simulation.
+8. Adaptive clearing. *(done)*
+9. Simulation.
 
 ## Build notes
 - **Check the real app, not only tests.** The bite 1–3 tests read the ribbon table and passed while the real ribbon was fine, but the user's PC ran an old local `arlen` commit (6ce710c480, never pushed) because `git pull` stopped on the diverged branch. Ask for `git log -1 --oneline` when the app looks wrong.

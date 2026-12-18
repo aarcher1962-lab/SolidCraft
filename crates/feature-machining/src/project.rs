@@ -12,7 +12,8 @@ use crate::{MachiningError, Result};
 /// The sidecar format this build writes. A file with a higher number is refused rather than
 /// read half-way, so an older build never drops what a newer one saved.
 /// 1: setups with names. 2: setups gain stock and a work origin. 3: setups gain operations.
-pub const FORMAT: u32 = 4;
+/// 4: pockets, drilling and holding tabs. 5: adaptive clearing.
+pub const FORMAT: u32 = 5;
 
 /// The largest sidecar read (bytes). Projects are small; anything bigger is not ours.
 pub const MAX_SIDECAR_BYTES: usize = 8 * 1024 * 1024;

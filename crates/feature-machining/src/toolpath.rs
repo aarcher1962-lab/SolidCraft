@@ -12,6 +12,9 @@ use crate::profile::{Hole, Profile};
 use crate::tools::Tool;
 use crate::{MachiningError, Result};
 
+mod adaptive;
+pub use adaptive::adaptive;
+
 /// Most depth passes one operation makes.
 pub const MAX_PASSES: usize = 10_000;
 

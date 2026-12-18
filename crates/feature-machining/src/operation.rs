@@ -153,6 +153,46 @@ impl Pocket {
     }
 }
 
+/// Adaptive clearing: clears a floor face's area like a pocket, but the cutter only ever takes a
+/// narrow sideways bite (the load width), so it can cut deep levels without slotting. It enters each
+/// region in a helix, then follows the edge of the material, a little at a time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Adaptive {
+    /// The floor: a flat face whose outer outline is the wall; bosses standing on it are left.
+    pub face: FaceRef,
+    pub direction: Direction,
+    /// The floor's height below (negative) or above the face (mm).
+    pub bottom_offset: f64,
+    /// Material left on the walls and islands (mm).
+    pub stock_to_leave: f64,
+    /// Rapid moves run this far above the stock top (mm).
+    pub clearance: f64,
+    /// The widest sideways bite (mm); 0 takes a tenth of the tool's diameter.
+    pub load: f64,
+    /// The deepest level cut in one go (mm); 0 takes twice the tool's diameter, within its flutes.
+    pub level_depth: f64,
+}
+
+impl Default for Adaptive {
+    fn default() -> Self {
+        Self { face: FaceRef::default(), direction: Direction::Climb, bottom_offset: 0.0, stock_to_leave: 0.0, clearance: 5.0, load: 0.0, level_depth: 0.0 }
+    }
+}
+
+impl Adaptive {
+    /// Refuses values adaptive clearing can't cut with.
+    pub fn validate(&self) -> Result<()> {
+        if !(self.load == 0.0 || (self.load >= 0.01 && self.load <= 100.0)) {
+            return Err(MachiningError::Invalid("the load width must be 0 (automatic) or between 0.01 and 100 mm".into()));
+        }
+        if !(self.level_depth == 0.0 || (self.level_depth >= 0.05 && self.level_depth <= 500.0)) {
+            return Err(MachiningError::Invalid("the level depth must be 0 (automatic) or between 0.05 and 500 mm".into()));
+        }
+        Contour { bottom_offset: self.bottom_offset, stock_to_leave: self.stock_to_leave, clearance: self.clearance, ..Contour::default() }.validate()
+    }
+}
+
 /// Most holes one drilling operation cuts.
 pub const MAX_HOLES: usize = 1000;
 
@@ -203,6 +243,7 @@ pub enum Kind {
     Contour(Contour),
     Pocket(Pocket),
     Drill(Drill),
+    Adaptive(Adaptive),
 }
 
 impl Kind {
@@ -211,6 +252,7 @@ impl Kind {
             Kind::Contour(c) => c.validate(),
             Kind::Pocket(p) => p.validate(),
             Kind::Drill(d) => d.validate(),
+            Kind::Adaptive(a) => a.validate(),
         }
     }
 
@@ -220,6 +262,7 @@ impl Kind {
             Kind::Contour(c) => c.clearance,
             Kind::Pocket(p) => p.clearance,
             Kind::Drill(d) => d.clearance,
+            Kind::Adaptive(a) => a.clearance,
         }
     }
 
@@ -229,6 +272,7 @@ impl Kind {
             Kind::Contour(_) => "Contour",
             Kind::Pocket(_) => "Pocket",
             Kind::Drill(_) => "Drill",
+            Kind::Adaptive(_) => "Adaptive",
         }
     }
 }
