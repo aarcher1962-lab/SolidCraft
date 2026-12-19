@@ -891,12 +891,11 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
             // Design, then Drawing (the owner's order), then Render: the workspaces there are. Ones still
             // to come aren't listed.
             let plugin = crate::plugin_workspaces::active_id(app).is_some();
+            let machining = crate::machining::active(app);
             let mut items = vec![
-                act("ui.workspace.design", "Design", "ws_design").with(json!({"workspace":"design"})).key(if rendering || drawing || plugin {
-                    ""
-                } else {
-                    "current"
-                }),
+                act("ui.workspace.design", "Design", "ws_design")
+                    .with(json!({"workspace":"design"}))
+                    .key(if rendering || drawing || plugin || machining { "" } else { "current" }),
                 act("ui.workspace.drawing", "Drawing", "ws_drawing")
                     .with(json!({"workspace":"drawing"}))
                     .key(if drawing { "current" } else { "" })
@@ -912,6 +911,15 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
                         crate::render_workspace::entry_open(app)
                     },
                 ),
+                // Machining (fork-only): after the built-in workspaces.
+                act("ui.workspace.machining", crate::machining::TAB_LABEL, crate::machining::WORKSPACE_ICON)
+                    .with(json!({"workspace": crate::machining::WORKSPACE}))
+                    .key(if machining { "current" } else { "" })
+                    .on(if app.preferences.workspace_follows_view {
+                        crate::workspace::switcher_available(app)
+                    } else {
+                        app.tool.is_none() && app.dialog.is_none() && !app.file_load.busy()
+                    }),
             ];
             items.extend(crate::plugin_workspaces::switcher_items(app));
             items
@@ -3209,7 +3217,7 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
                 app.preferences.library_sort = sort;
             }
         }
-        id if matches!(id, "ui.workspace" | "ui.workspace.design" | "ui.workspace.render" | "ui.workspace.drawing")
+        id if matches!(id, "ui.workspace" | "ui.workspace.design" | "ui.workspace.render" | "ui.workspace.drawing" | "ui.workspace.machining")
             || id.starts_with("ui.workspace.plugin:") =>
         {
             let result = p.get("workspace").and_then(Value::as_str).map_or(Ok(()), |workspace| crate::workspace::enter(app, workspace));
@@ -4220,6 +4228,8 @@ fn workspace_style(item: &Item) -> Option<WorkspaceStyle> {
         "Design" => ("design", "ui.workspace_design_description", "ui.workspace_design_tabs", None),
         "Render" => ("render", "ui.workspace_render_description", "ui.workspace_render_tabs", Some(solidcraft_theme::AccentRamp::Render)),
         "Drawing" => ("drawing", "ui.workspace_drawing_description", "ui.workspace_drawing_tabs", None),
+        // Machining (fork-only).
+        crate::machining::TAB_LABEL => ("machining", "ui.machining.workspace_description", "ui.machining.workspace_tabs", None),
         _ => return None,
     };
     Some(WorkspaceStyle { slug, description, tabs, ramp })

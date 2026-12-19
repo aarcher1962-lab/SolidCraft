@@ -415,3 +415,29 @@ fn holes_are_drilled_or_bored_by_their_walls() {
     let boss = s.execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "kind": "drill", "faces": [wall(52.0)]})).expect_err("a boss");
     assert!(boss.to_string().contains("boss"), "{boss}");
 }
+
+#[test]
+fn the_ribbons_new_operation_commands_fill_in_the_setup_and_tool() {
+    let mut s = session();
+    s.execute("solid.box", &json!({"length": 80, "width": 50, "height": 6, "body_name": "Plate"})).expect("box");
+    let bottom = flat_face(&mut s, "Plate", -1.0);
+    let top = flat_face(&mut s, "Plate", 1.0);
+    let face = |index: u64| json!({"body": "Plate", "index": index});
+    let refused = s.execute("machining.contour", &json!({"face": face(bottom)})).expect_err("no setup yet");
+    assert!(refused.to_string().contains("setup"), "{refused}");
+    s.execute("machining.setup.add", &json!({})).expect("setup");
+    s.execute("machining.setup.add", &json!({})).expect("second setup");
+    let added = s.execute("machining.contour", &json!({"face": face(bottom)})).expect("contour");
+    // The last setup, and the library's first tool.
+    let ops = &added["project"]["setups"][1]["operations"];
+    assert_eq!(ops[0]["kind"], "contour", "{ops}");
+    assert_eq!(ops[0]["tool"]["id"], 1);
+    let pocket = s.execute("machining.pocket", &json!({"setup": 2, "face": face(top), "name": "Face off"})).expect("pocket");
+    assert_eq!(pocket["project"]["setups"][1]["operations"][1]["name"], "Face off");
+    assert_eq!(pocket["project"]["setups"][1]["operations"][1]["kind"], "pocket");
+    let adaptive = s.execute("machining.adaptive", &json!({"face": face(top)})).expect("adaptive");
+    assert_eq!(adaptive["project"]["setups"][1]["operations"][2]["kind"], "adaptive");
+    let none = s.execute("machining.drill", &json!({})).expect_err("no holes picked");
+    assert!(none.to_string().contains("holes"), "{none}");
+    s.execute("machining.contour", &json!({"kind": "pocket"})).expect_err("the kind is fixed");
+}

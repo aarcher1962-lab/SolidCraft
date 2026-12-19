@@ -9,7 +9,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use solidcraft_feature_machining::{
-    Bounds, Direction, Kind, Operation, OriginCorner, OriginHeight, Side, StepMode, Stepdown, Stock, Tabs, WorkOrigin,
+    Adaptive, Bounds, Contour, Direction, Kind, Operation, OriginCorner, OriginHeight, Pocket, Side, StepMode, Stepdown, Stock, Tabs, WorkOrigin,
 };
 
 use crate::{SolveApp, ui_kit};
@@ -23,13 +23,78 @@ pub const TAB: &str = "MACHINING";
 /// The ribbon tab's label, the same in every language (fork text is English only).
 pub const TAB_LABEL: &str = "Machining";
 
-/// Commands that open the Machining card when started from the ribbon (a program gets data).
-pub const OPENS_CARD: &[&str] = &["machining.project", "machining.tools.list"];
+/// The workspace's id, as the switcher and `workspace::enter` name it.
+pub const WORKSPACE: &str = "machining";
+
+/// The switcher's icon for the workspace.
+pub const WORKSPACE_ICON: &str = "extrude_cut";
+
+/// Commands the Machining ribbon starts through the card, so they act on the setup and tool the
+/// card has chosen (a program calling them gets data and opens nothing).
+pub const OPENS_CARD: &[&str] = &[
+    "machining.project",
+    "machining.tools.list",
+    "machining.contour",
+    "machining.pocket",
+    "machining.adaptive",
+    "machining.drill",
+    "machining.simulate",
+    "machining.post",
+];
+
+/// The operation editor's tabs, in order.
+const EDITOR_TABS: usize = 5;
+const TAB_TOOL: usize = 0;
+const TAB_GEOMETRY: usize = 1;
+const TAB_HEIGHTS: usize = 2;
+const TAB_PASSES: usize = 3;
+// The last tab, Linking, is what the editor shows past the others.
+
+/// Whether the Machining workspace is the one showing: chosen in the switcher, and not left for
+/// Render, Drawing or a plugin workspace some other way.
+pub fn active(app: &SolveApp) -> bool {
+    app.machining.workspace.is_some()
+        && !crate::render_workspace::active(app)
+        && !crate::drawing_workspace::active(app)
+        && !crate::workspace::sheet_scope(app)
+        && crate::plugin_workspaces::active_id(app).is_none()
+}
+
+/// Switches to the Machining workspace: the design's model with Machining's own ribbon and card.
+/// The design tab that was showing comes back when the workspace is left.
+pub(crate) fn enter_workspace(app: &mut SolveApp) {
+    if app.machining.workspace.is_none() {
+        let previous = if app.ui.tab == TAB { "MODEL".to_string() } else { app.ui.tab.clone() };
+        app.machining.workspace = Some(previous);
+    }
+    app.ui.tab = TAB.to_string();
+    app.ui.ribbon_context = None;
+    app.machining.open = true;
+}
+
+/// Leaves the Machining workspace, if it was chosen: the design tab it replaced comes back and
+/// the card closes.
+pub(crate) fn leave_workspace(app: &mut SolveApp) {
+    let Some(previous) = app.machining.workspace.take() else { return };
+    if app.ui.tab == TAB {
+        app.ui.tab = previous;
+    }
+    close_card(app);
+}
+
+/// Closes the card and forgets what it was in the middle of.
+fn close_card(app: &mut SolveApp) {
+    app.machining.open = false;
+    app.machining.sim = None;
+    app.machining.draft = None;
+    app.machining.setup_name = None;
+    app.machining.op_draft = None;
+}
 
 /// Fork-only messages kept in English alone: the translation checks skip them (other languages
 /// fall back to English). Machining's own keys, and the fork's compact ribbon labels.
 const ENGLISH_ONLY_PREFIXES: &[&str] = &["cmd.machining.", "help.machining.", "ui.machining."];
-const ENGLISH_ONLY_KEYS: &[&str] = &["MACHINING", "Machining", "McMaster", "Setup"];
+const ENGLISH_ONLY_KEYS: &[&str] = &["ACTIONS", "MACHINING", "Machining", "McMaster", "Post", "Setup"];
 
 /// Whether `key` is a fork-only message that has no translations by design.
 pub fn english_only(key: &str) -> bool {
@@ -73,6 +138,10 @@ pub struct Machining {
     posted: Option<String>,
     /// The simulation being shown, if any.
     sim: Option<sim::SimView>,
+    /// While the Machining workspace is chosen: the design tab to go back to on leaving it.
+    workspace: Option<String>,
+    /// The operation editor's tab ([`TAB_TOOL`] and the rest).
+    editor_tab: usize,
 }
 
 /// A toolpath as the card keeps it: what it was made for, its strokes and its summary.
@@ -111,12 +180,72 @@ struct SetupView {
 
 /// A ribbon command for Machining: runs it and opens the card on the result.
 pub(crate) fn start(app: &mut SolveApp, id: &str) {
+    // One way in: a Machining command started from elsewhere (the search, a shortcut) switches to
+    // the Machining workspace first.
+    if !active(app)
+        && let Err(e) = crate::workspace::enter(app, WORKSPACE)
+    {
+        app.set_status(e, true);
+        return;
+    }
     if id == "machining.tools.list" {
         tools::start(app);
         return;
     }
     app.machining.open = true;
-    run(app, id, &json!({}));
+    let kind = match id {
+        "machining.contour" => "contour",
+        "machining.pocket" => "pocket",
+        "machining.adaptive" => "adaptive",
+        "machining.drill" => "drill",
+        "machining.simulate" | "machining.post" => {
+            refresh(app);
+            let report = app.machining.report.clone().unwrap_or(Value::Null);
+            match chosen(app, &setups(&report)) {
+                Some(setup) if id == "machining.post" => post(app, setup.id),
+                Some(setup) => {
+                    app.machining.error = None;
+                    sim::run(app, setup.id, None);
+                }
+                None => app.machining.error = Some(tr!(app, "ui.machining.no_setups").to_string()),
+            }
+            return;
+        }
+        _ => {
+            run(app, id, &json!({}));
+            return;
+        }
+    };
+    new_operation(app, kind);
+}
+
+/// Adds an operation of `kind` to the card's setup (a new setup when there is none), cutting with
+/// the chosen operation's tool, else the library's first; its face is the one picked in the design.
+fn new_operation(app: &mut SolveApp, kind: &str) {
+    refresh(app);
+    let report = app.machining.report.clone().unwrap_or(Value::Null);
+    let setup = match chosen(app, &setups(&report)) {
+        Some(setup) => setup,
+        None => {
+            run(app, "machining.setup.add", &json!({}));
+            let report = app.machining.report.clone().unwrap_or(Value::Null);
+            let Some(setup) = chosen(app, &setups(&report)) else { return };
+            setup
+        }
+    };
+    let library = tools::library(app);
+    let tool = chosen_operation(app, &setup)
+        .map(|o| o.tool.id)
+        .filter(|id| library.iter().any(|(t, _)| t == id))
+        .or_else(|| library.first().map(|(t, _)| *t));
+    let Some(tool) = tool else {
+        app.machining.error = Some(tr!(app, "ui.machining.library_empty").to_string());
+        return;
+    };
+    app.machining.sim = None;
+    app.machining.op_draft = None;
+    app.machining.editor_tab = TAB_GEOMETRY;
+    run(app, "machining.operation.add", &json!({"setup": setup.id, "tool": tool, "kind": kind}));
 }
 
 /// Runs `id` and refreshes the card from the project it reports.
@@ -231,8 +360,8 @@ enum Action {
     SelectOperation(u32),
     /// Posts the setup for GRBL.
     Post(u32),
-    /// A refusal the card words itself.
-    Refuse(String),
+    /// Shows another tab of the operation editor.
+    EditorTab(usize),
 }
 
 /// `mm` with two decimals, trailing zeros dropped.
@@ -289,6 +418,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let op_draft = app.machining.op_draft;
     let passes = app.machining.path.as_ref().and_then(|p| p.summary.as_ref().ok().map(|(n, _, _)| *n));
     let posted = app.machining.posted.clone();
+    let editor_tab = app.machining.editor_tab;
     let mut new_op_draft = op_draft;
     let error = app.machining.error.clone();
     let draft = app.machining.draft;
@@ -350,6 +480,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     draft: op_draft.as_ref(),
                     posted: posted.as_deref(),
                     passes,
+                    editor_tab,
                 };
                 operation_fields(ui, &text, &view, &mut new_op_draft, &mut actions);
                 if !setup.operations.is_empty() {
@@ -386,16 +517,12 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 app.machining.op_draft = None;
                 run(app, id, &params);
             }
-            Action::Refuse(text) => app.machining.error = Some(text),
+            Action::EditorTab(tab) => app.machining.editor_tab = tab,
             Action::Post(setup) => post(app, setup),
         }
     }
     if closed {
-        app.machining.open = false;
-        app.machining.sim = None;
-        app.machining.draft = None;
-        app.machining.setup_name = None;
-        app.machining.op_draft = None;
+        close_card(app);
     }
 }
 
@@ -409,6 +536,12 @@ pub(super) fn scrolling(ui: &mut egui::Ui, id: &str, body: impl FnOnce(&mut egui
 
 /// The card's words, read once a frame.
 struct Texts {
+    editor_tabs: [String; EDITOR_TABS],
+    tool_sizes: String,
+    tool_feeds: String,
+    face_cut: String,
+    heights_note: String,
+    linking_note: String,
     setups: String,
     setup: String,
     setup_name: String,
@@ -433,10 +566,6 @@ struct Texts {
     height: String,
     heights: [String; 2],
     operation: String,
-    new_contour: String,
-    new_pocket: String,
-    new_drill: String,
-    new_adaptive: String,
     load: String,
     stepdown: String,
     step_modes: [String; 3],
@@ -450,7 +579,6 @@ struct Texts {
     holes: String,
     remove_operation: String,
     tool: String,
-    no_tools: String,
     pick_face: String,
     cut_side: String,
     sides: [String; 3],
@@ -472,6 +600,18 @@ impl Texts {
             setup: tr!(app, "ui.machining.setup").to_string(),
             setup_name: tr!(app, "ui.machining.setup_name").to_string(),
             no_setups: tr!(app, "ui.machining.no_setups").to_string(),
+            editor_tabs: [
+                tr!(app, "ui.machining.tab_tool").to_string(),
+                tr!(app, "ui.machining.tab_geometry").to_string(),
+                tr!(app, "ui.machining.tab_heights").to_string(),
+                tr!(app, "ui.machining.tab_passes").to_string(),
+                tr!(app, "ui.machining.tab_linking").to_string(),
+            ],
+            tool_sizes: tr!(app, "ui.machining.tool_sizes", diameter = "{diameter}", flutes = "{flutes}", flute = "{flute}").to_string(),
+            tool_feeds: tr!(app, "ui.machining.tool_feeds", rpm = "{rpm}", feed = "{feed}", plunge = "{plunge}").to_string(),
+            face_cut: tr!(app, "ui.machining.face_cut", face = "{face}", body = "{body}").to_string(),
+            heights_note: tr!(app, "ui.machining.heights_note").to_string(),
+            linking_note: tr!(app, "ui.machining.linking_note").to_string(),
             new_setup: tr!(app, "cmd.machining.setup.add").to_string(),
             remove_setup: tr!(app, "cmd.machining.setup.remove").to_string(),
             operations: tr!(app, "ui.machining.operations").to_string(),
@@ -498,10 +638,6 @@ impl Texts {
             height: tr!(app, "ui.machining.origin_height").to_string(),
             heights: [tr!(app, "ui.machining.stock_top").to_string(), tr!(app, "ui.machining.stock_bottom").to_string()],
             operation: tr!(app, "ui.machining.operation").to_string(),
-            new_contour: tr!(app, "ui.machining.new_contour").to_string(),
-            new_pocket: tr!(app, "ui.machining.new_pocket").to_string(),
-            new_drill: tr!(app, "ui.machining.new_drill").to_string(),
-            new_adaptive: tr!(app, "ui.machining.new_adaptive").to_string(),
             load: tr!(app, "ui.machining.load").to_string(),
             stepdown: tr!(app, "ui.machining.stepdown").to_string(),
             step_modes: [
@@ -519,7 +655,6 @@ impl Texts {
             holes: tr!(app, "ui.machining.holes", count = "{count}").to_string(),
             remove_operation: tr!(app, "cmd.machining.operation.remove").to_string(),
             tool: tr!(app, "ui.machining.tool").to_string(),
-            no_tools: tr!(app, "ui.machining.library_empty").to_string(),
             pick_face: tr!(app, "ui.machining.pick_face").to_string(),
             cut_side: tr!(app, "ui.machining.cut_side").to_string(),
             sides: [
@@ -751,6 +886,8 @@ struct OpsView<'a> {
     posted: Option<&'a str>,
     /// The toolpath's pass count, when it has one.
     passes: Option<u64>,
+    /// The operation editor's tab.
+    editor_tab: usize,
 }
 
 /// The setup's operations: the list, the New buttons, and the chosen operation's settings.
@@ -769,20 +906,8 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
         ui_kit::text(ui, &text.no_operations, ui_kit::Text::Note("machining_no_operations"));
         ui_kit::text(ui, &text.pick_face, ui_kit::Text::Note("machining_pick_face"));
     }
+    // New operations come from the ribbon's 2D panel, cutting the face picked in the design.
     ui.horizontal(|ui| {
-        // A new operation cuts with the chosen operation's tool, else the library's first.
-        let tool =
-            view.op.map(|o| o.tool.id).filter(|id| view.library.iter().any(|(t, _)| t == id)).or_else(|| view.library.first().map(|(t, _)| *t));
-        for (label, kind) in
-            [(&text.new_contour, "contour"), (&text.new_pocket, "pocket"), (&text.new_adaptive, "adaptive"), (&text.new_drill, "drill")]
-        {
-            if ui_kit::button(ui, label.as_str(), ui_kit::Button::Small).clicked() {
-                actions.push(match tool {
-                    Some(tool) => Action::Run("machining.operation.add", json!({"setup": setup.id, "tool": tool, "kind": kind})),
-                    None => Action::Refuse(text.no_tools.clone()),
-                });
-            }
-        }
         if let Some(op) = view.op
             && ui_kit::button(ui, text.remove_operation.as_str(), ui_kit::Button::Small).clicked()
         {
@@ -801,33 +926,11 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
         Action::Run("machining.operation.edit", params)
     };
 
-    // The tool: the library's tools, plus the operation's own copy when the library no longer has it.
-    let mut names: Vec<&str> = view.library.iter().map(|(_, n)| n.as_str()).collect();
-    let mut index = view.library.iter().position(|(id, _)| *id == op.tool.id);
-    if index.is_none() {
-        names.push(op.tool.name.as_str());
-        index = Some(names.len() - 1);
-    }
-    let mut index = index.unwrap_or(0);
-    if ui_kit::choice_row(ui, &text.tool, "machining_op_tool", &mut index, &names).changed()
-        && let Some((id, _)) = view.library.get(index)
-    {
-        actions.push(edit(json!({"tool": id})));
-    }
-    if let Kind::Drill(d) = &op.kind {
-        ui_kit::text(ui, &text.holes.replace("{count}", &d.faces.len().to_string()), ui_kit::Text::Note("machining_holes"));
-    }
-    if let Some(saved_side) = saved_side {
-        let sides: Vec<&str> = text.sides.iter().map(String::as_str).collect();
-        let mut side = SIDES.iter().position(|s| *s == saved_side).unwrap_or(0);
-        if ui_kit::choice_row(ui, &text.cut_side, "machining_op_side", &mut side, &sides).changed() {
-            actions.push(edit(json!({"side": SIDES.get(side).copied().unwrap_or_default()})));
-        }
-    }
-    let directions: Vec<&str> = text.directions.iter().map(String::as_str).collect();
-    let mut direction = DIRECTIONS.iter().position(|d| *d == saved_direction).unwrap_or(0);
-    if ui_kit::choice_row(ui, &text.direction, "machining_op_direction", &mut direction, &directions).changed() {
-        actions.push(edit(json!({"direction": DIRECTIONS.get(direction).copied().unwrap_or_default()})));
+    // The editor's tabs: what it cuts with, what it cuts, how high, how deep, and how it moves between cuts.
+    let mut tab = view.editor_tab.min(EDITOR_TABS - 1);
+    let tab_names: Vec<&str> = text.editor_tabs.iter().map(String::as_str).collect();
+    if ui_kit::segmented(ui, &mut tab, &tab_names, ui_kit::Segments::default()) {
+        actions.push(Action::EditorTab(tab));
     }
 
     let mut c = view.draft.filter(|(id, _)| *id == op.id).map_or(saved, |(_, c)| *c);
@@ -836,65 +939,128 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
         changed |= ch;
         send |= s;
     };
-    track(length_row(ui, &text.bottom_offset, &mut c.bottom_offset, -1000.0..=1000.0));
-    if let Some(leave) = &mut c.stock_to_leave {
-        track(length_row(ui, &text.stock_to_leave, leave, 0.0..=100.0));
-    }
-    // The stepdown: automatic, a number of passes or a pass depth.
-    let auto_depth = match &op.kind {
-        Kind::Adaptive(_) => (2.0 * op.tool.diameter).min(op.tool.flute_length),
-        _ => op.tool.cutting.stepdown,
-    };
-    let mut mode = STEP_MODES.iter().position(|m| *m == c.stepdown.mode).unwrap_or(0);
-    let modes: Vec<&str> = text.step_modes.iter().map(String::as_str).collect();
-    let picked = ui_kit::row(ui, &text.stepdown, |ui| ui_kit::segmented(ui, &mut mode, &modes, ui_kit::Segments::default()));
-    if picked && let Some(next) = STEP_MODES.get(mode) {
-        // A count or depth not typed yet starts at what the operation cuts now.
-        let mut step = c.stepdown;
-        step.mode = *next;
-        if step.passes == 0 {
-            step.passes = view.passes.and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(1);
+    match tab {
+        TAB_TOOL => {
+            // The library's tools, plus the operation's own copy when the library no longer has it.
+            let mut names: Vec<&str> = view.library.iter().map(|(_, n)| n.as_str()).collect();
+            let mut index = view.library.iter().position(|(id, _)| *id == op.tool.id);
+            if index.is_none() {
+                names.push(op.tool.name.as_str());
+                index = Some(names.len() - 1);
+            }
+            let mut index = index.unwrap_or(0);
+            if ui_kit::choice_row(ui, &text.tool, "machining_op_tool", &mut index, &names).changed()
+                && let Some((id, _)) = view.library.get(index)
+            {
+                actions.push(edit(json!({"tool": id})));
+            }
+            let t = &op.tool;
+            let sizes = text
+                .tool_sizes
+                .replace("{diameter}", &mm(t.diameter))
+                .replace("{flutes}", &t.flutes.to_string())
+                .replace("{flute}", &mm(t.flute_length));
+            ui_kit::text(ui, &sizes, ui_kit::Text::Note("machining_tool_sizes"));
+            let feeds = text
+                .tool_feeds
+                .replace("{rpm}", &format!("{:.0}", t.cutting.spindle_rpm))
+                .replace("{feed}", &format!("{:.0}", t.cutting.feed))
+                .replace("{plunge}", &format!("{:.0}", t.cutting.plunge_feed));
+            ui_kit::text(ui, &feeds, ui_kit::Text::Note("machining_tool_feeds"));
         }
-        if step.depth == 0.0 {
-            step.depth = auto_depth;
-        }
-        actions.push(edit(json!({"stepdown": step})));
-    }
-    match c.stepdown.mode {
-        StepMode::Auto => {
-            let note = match &op.kind {
-                Kind::Adaptive(_) => &text.step_auto_adaptive,
-                Kind::Drill(_) => &text.step_auto_drill,
-                _ => &text.step_auto,
-            };
-            ui_kit::text(ui, &note.replace("{depth}", &format!("{auto_depth:.2}")), ui_kit::Text::Note("machining_step_auto"));
-            if let Some(peck) = &mut c.peck {
-                track(length_row(ui, &text.peck, peck, 0.0..=100.0));
+        TAB_GEOMETRY => {
+            match &op.kind {
+                Kind::Drill(d) => {
+                    ui_kit::text(ui, &text.holes.replace("{count}", &d.faces.len().to_string()), ui_kit::Text::Note("machining_holes"));
+                }
+                Kind::Contour(Contour { face, .. }) | Kind::Pocket(Pocket { face, .. }) | Kind::Adaptive(Adaptive { face, .. }) => {
+                    let which = face.name.clone().unwrap_or_else(|| (face.index + 1).to_string());
+                    let line = text.face_cut.replace("{face}", &which).replace("{body}", &face.body);
+                    ui_kit::text(ui, &line, ui_kit::Text::Note("machining_face"));
+                }
+            }
+            if let Some(saved_side) = saved_side {
+                let sides: Vec<&str> = text.sides.iter().map(String::as_str).collect();
+                let mut side = SIDES.iter().position(|s| *s == saved_side).unwrap_or(0);
+                if ui_kit::choice_row(ui, &text.cut_side, "machining_op_side", &mut side, &sides).changed() {
+                    actions.push(edit(json!({"side": SIDES.get(side).copied().unwrap_or_default()})));
+                }
+            }
+            if let Some(tabs) = &mut c.tabs {
+                track(ui_kit::row(ui, &text.tabs, |ui| {
+                    let r = ui_kit::number_field(ui, &mut tabs.count, 0..=solidcraft_feature_machining::operation::MAX_TABS, 0.05, "");
+                    (r.changed(), r.drag_stopped() || (r.changed() && !r.dragged()))
+                }));
+                if tabs.count > 0 {
+                    track(length_row(ui, &text.tab_width, &mut tabs.width, 0.5..=100.0));
+                    track(length_row(ui, &text.tab_height, &mut tabs.height, 0.1..=100.0));
+                }
             }
         }
-        StepMode::Passes => {
-            track(ui_kit::row(ui, &text.pass_count, |ui| {
-                let r = ui_kit::number_field(ui, &mut c.stepdown.passes, 1..=solidcraft_feature_machining::operation::MAX_STEP_PASSES, 0.05, "");
-                (r.changed(), r.drag_stopped() || (r.changed() && !r.dragged()))
-            }));
+        TAB_HEIGHTS => {
+            track(length_row(ui, &text.clearance, &mut c.clearance, 0.5..=500.0));
+            track(length_row(ui, &text.bottom_offset, &mut c.bottom_offset, -1000.0..=1000.0));
+            ui_kit::text(ui, &text.heights_note, ui_kit::Text::Note("machining_heights_note"));
         }
-        StepMode::Depth => {
-            track(length_row(ui, &text.pass_depth, &mut c.stepdown.depth, 0.01..=500.0));
+        TAB_PASSES => {
+            let directions: Vec<&str> = text.directions.iter().map(String::as_str).collect();
+            let mut direction = DIRECTIONS.iter().position(|d| *d == saved_direction).unwrap_or(0);
+            if ui_kit::choice_row(ui, &text.direction, "machining_op_direction", &mut direction, &directions).changed() {
+                actions.push(edit(json!({"direction": DIRECTIONS.get(direction).copied().unwrap_or_default()})));
+            }
+            if let Some(leave) = &mut c.stock_to_leave {
+                track(length_row(ui, &text.stock_to_leave, leave, 0.0..=100.0));
+            }
+            // The stepdown: automatic, a number of passes or a pass depth.
+            let auto_depth = match &op.kind {
+                Kind::Adaptive(_) => (2.0 * op.tool.diameter).min(op.tool.flute_length),
+                _ => op.tool.cutting.stepdown,
+            };
+            let mut mode = STEP_MODES.iter().position(|m| *m == c.stepdown.mode).unwrap_or(0);
+            let modes: Vec<&str> = text.step_modes.iter().map(String::as_str).collect();
+            let picked = ui_kit::row(ui, &text.stepdown, |ui| ui_kit::segmented(ui, &mut mode, &modes, ui_kit::Segments::default()));
+            if picked && let Some(next) = STEP_MODES.get(mode) {
+                // A count or depth not typed yet starts at what the operation cuts now.
+                let mut step = c.stepdown;
+                step.mode = *next;
+                if step.passes == 0 {
+                    step.passes = view.passes.and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(1);
+                }
+                if step.depth == 0.0 {
+                    step.depth = auto_depth;
+                }
+                actions.push(edit(json!({"stepdown": step})));
+            }
+            match c.stepdown.mode {
+                StepMode::Auto => {
+                    let note = match &op.kind {
+                        Kind::Adaptive(_) => &text.step_auto_adaptive,
+                        Kind::Drill(_) => &text.step_auto_drill,
+                        _ => &text.step_auto,
+                    };
+                    ui_kit::text(ui, &note.replace("{depth}", &format!("{auto_depth:.2}")), ui_kit::Text::Note("machining_step_auto"));
+                    if let Some(peck) = &mut c.peck {
+                        track(length_row(ui, &text.peck, peck, 0.0..=100.0));
+                    }
+                }
+                StepMode::Passes => {
+                    track(ui_kit::row(ui, &text.pass_count, |ui| {
+                        let r =
+                            ui_kit::number_field(ui, &mut c.stepdown.passes, 1..=solidcraft_feature_machining::operation::MAX_STEP_PASSES, 0.05, "");
+                        (r.changed(), r.drag_stopped() || (r.changed() && !r.dragged()))
+                    }));
+                }
+                StepMode::Depth => {
+                    track(length_row(ui, &text.pass_depth, &mut c.stepdown.depth, 0.01..=500.0));
+                }
+            }
+            if let Some(load) = &mut c.load {
+                track(length_row(ui, &text.load, load, 0.0..=100.0));
+                ui_kit::text(ui, &text.automatic, ui_kit::Text::Note("machining_automatic"));
+            }
         }
-    }
-    if let Some(load) = &mut c.load {
-        track(length_row(ui, &text.load, load, 0.0..=100.0));
-        ui_kit::text(ui, &text.automatic, ui_kit::Text::Note("machining_automatic"));
-    }
-    track(length_row(ui, &text.clearance, &mut c.clearance, 0.5..=500.0));
-    if let Some(tabs) = &mut c.tabs {
-        track(ui_kit::row(ui, &text.tabs, |ui| {
-            let r = ui_kit::number_field(ui, &mut tabs.count, 0..=solidcraft_feature_machining::operation::MAX_TABS, 0.05, "");
-            (r.changed(), r.drag_stopped() || (r.changed() && !r.dragged()))
-        }));
-        if tabs.count > 0 {
-            track(length_row(ui, &text.tab_width, &mut tabs.width, 0.5..=100.0));
-            track(length_row(ui, &text.tab_height, &mut tabs.height, 0.1..=100.0));
+        _ => {
+            ui_kit::text(ui, &text.linking_note, ui_kit::Text::Note("machining_linking_note"));
         }
     }
     if send {

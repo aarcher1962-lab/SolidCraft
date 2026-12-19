@@ -31,6 +31,7 @@ const TOOLS_ADD_CONTRACT: TypedContract<tools::AddParams> = TypedContract::new()
 const TOOLS_EDIT_CONTRACT: TypedContract<tools::EditParams> = TypedContract::new();
 const TOOLS_REMOVE_CONTRACT: TypedContract<tools::RemoveParams> = TypedContract::new();
 const OPERATION_ADD_CONTRACT: TypedContract<ops::AddParams> = TypedContract::new();
+const NEW_OPERATION_CONTRACT: TypedContract<ops::NewParams> = TypedContract::new();
 const OPERATION_EDIT_CONTRACT: TypedContract<ops::EditParams> = TypedContract::new();
 const OPERATION_REMOVE_CONTRACT: TypedContract<ops::RemoveParams> = TypedContract::new();
 const TOOLPATH_CONTRACT: TypedContract<ops::ToolpathParams> = TypedContract::new();
@@ -138,6 +139,38 @@ pub static COMMANDS: &[CommandSpec] = &[
              depth: equal passes no deeper than that; the other number is kept) \
              → operation (its id), project. A 2D contour round the face's outer outline",
         ),
+    CommandSpec::new("machining.contour", "2D Contour", solidcraft_engine::checked!("machining.contour", ops::new_contour))
+        .icon("offset")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&NEW_OPERATION_CONTRACT)
+        .output(output_schema_for::<ops::OperationChanged>)
+        .params("setup? (id; default the last), tool? (library tool id; default the first), face? ({body, index}; default the face picked), name? → operation, project. machining.operation.add with kind contour"),
+    CommandSpec::new("machining.pocket", "Pocket", solidcraft_engine::checked!("machining.pocket", ops::new_pocket))
+        .icon("extrude_cut")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&NEW_OPERATION_CONTRACT)
+        .output(output_schema_for::<ops::OperationChanged>)
+        .params("setup? (id; default the last), tool? (library tool id; default the first), face? (the floor; default the face picked), name? → operation, project. machining.operation.add with kind pocket"),
+    CommandSpec::new("machining.adaptive", "Adaptive Clearing", solidcraft_engine::checked!("machining.adaptive", ops::new_adaptive))
+        .icon("coil")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&NEW_OPERATION_CONTRACT)
+        .output(output_schema_for::<ops::OperationChanged>)
+        .params("setup? (id; default the last), tool? (library tool id; default the first), face? (the floor; default the face picked), name? → operation, project. machining.operation.add with kind adaptive"),
+    CommandSpec::new("machining.drill", "Drill", solidcraft_engine::checked!("machining.drill", ops::new_drill))
+        .icon("hole")
+        .read_only()
+        .noundo()
+        .doc_only()
+        .contract(&NEW_OPERATION_CONTRACT)
+        .output(output_schema_for::<ops::OperationChanged>)
+        .params("setup? (id; default the last), tool? (library tool id; default the first), faces? ([{body, index}] the holes' walls; default every face picked), name? → operation, project. machining.operation.add with kind drill"),
     CommandSpec::new("machining.operation.edit", "Edit Operation", solidcraft_engine::checked!("machining.operation.edit", ops::edit))
         .icon("edit")
         .read_only()

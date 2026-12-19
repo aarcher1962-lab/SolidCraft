@@ -111,6 +111,11 @@ pub fn tool(cmd: &str, id: u32) -> Result<Tool> {
     with(cmd, |loaded| loaded.library.tool(id).cloned().ok_or_else(|| bad(cmd, format!("no tool {id} in the tool library"))))
 }
 
+/// The library's first tool, the one a new operation cuts with when none is named.
+pub fn first_tool(cmd: &str) -> Result<Option<u32>> {
+    with(cmd, |loaded| Ok(loaded.library.tools.first().map(|t| t.id)))
+}
+
 /// The library as commands report it.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct LibraryReport {

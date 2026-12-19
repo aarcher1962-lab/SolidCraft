@@ -61,6 +61,73 @@ pub struct AddParams {
     pub stepdown: Option<StepdownChange>,
 }
 
+/// The parameters of the ribbon's New Contour, New Pocket, New Adaptive and New Drill
+/// (`machining.contour` and the rest): `machining.operation.add` with its kind fixed, the setup
+/// and tool optional.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewParams {
+    /// The setup it goes in. Missing: the last setup.
+    #[serde(default)]
+    pub setup: Option<u32>,
+    /// The library tool it cuts with. Missing: the library's first tool.
+    #[serde(default)]
+    pub tool: Option<u32>,
+    /// The face it cuts: `{body, index}`. Missing: the face picked in the design.
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub face: Option<FaceRef>,
+    /// Drilling: the holes' round walls. Missing: every face picked in the design.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub faces: Option<Vec<FaceRef>>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// `machining.operation.add` for one kind, filling in the setup and tool when they are missing.
+fn add_kind(s: &mut Session, p: &Value, cmd: &str, kind: &str) -> Result<Value> {
+    let n: NewParams = parse(cmd, p)?;
+    let setup = match n.setup {
+        Some(id) => id,
+        None => store::with(s, cmd, |entry| Ok(entry.project.setups.last().map(|setup| setup.id)))?
+            .ok_or_else(|| bad(cmd, "add a setup first: it says where the stock is"))?,
+    };
+    let tool = match n.tool {
+        Some(id) => id,
+        None => tools::first_tool(cmd)?.ok_or_else(|| bad(cmd, "add a tool to the tool library first"))?,
+    };
+    let mut params = serde_json::json!({"setup": setup, "tool": tool, "kind": kind});
+    if let Value::Object(map) = &mut params {
+        if let Some(face) = n.face {
+            map.insert("face".into(), serde_json::to_value(face).map_err(|e| bad(cmd, e.to_string()))?);
+        }
+        if let Some(faces) = n.faces {
+            map.insert("faces".into(), serde_json::to_value(faces).map_err(|e| bad(cmd, e.to_string()))?);
+        }
+        if let Some(name) = n.name {
+            map.insert("name".into(), Value::String(name));
+        }
+    }
+    add(s, &params)
+}
+
+pub(crate) fn new_contour(s: &mut Session, p: &Value) -> Result<Value> {
+    add_kind(s, p, "machining.contour", "contour")
+}
+
+pub(crate) fn new_pocket(s: &mut Session, p: &Value) -> Result<Value> {
+    add_kind(s, p, "machining.pocket", "pocket")
+}
+
+pub(crate) fn new_adaptive(s: &mut Session, p: &Value) -> Result<Value> {
+    add_kind(s, p, "machining.adaptive", "adaptive")
+}
+
+pub(crate) fn new_drill(s: &mut Session, p: &Value) -> Result<Value> {
+    add_kind(s, p, "machining.drill", "drill")
+}
+
 /// The kinds of operation `machining.operation.add` makes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

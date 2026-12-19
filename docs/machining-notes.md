@@ -6,15 +6,22 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 - `crates/feature-machining`: the project model and toolpath maths on plain values. No UI, no kernel.
 - `crates/engine-machining/src/geometry.rs`: reads a picked face's exact outline from the kernel.
 - `crates/engine-machining`: the `machining.*` commands and the per-design project store.
-- `crates/ui-egui/src/machining/`: the Machining ribbon tab's card.
+- `crates/ui-egui/src/machining/`: the Machining workspace: its state, its card and the operation editor.
 - `assets/locales/pending/machining.json`: every Machining string.
 - Upstream files touched, with a few lines each:
   - `Cargo.toml` and `crates/engine-app` (install the family)
   - `crates/engine/src/cmd/mod.rs` (the `machining` family key)
   - `xtask/src/layers.rs`
-  - `crates/ui-egui/src/{lib.rs, workspace.rs, command_help.rs}`
+  - `crates/ui-egui/src/{lib.rs, workspace.rs, command_help.rs, context_menu.rs, toolbar.rs}`
 
 ## Decisions
+- **Machining is its own workspace**, in the Workspace switcher after Design, Drawing and Render (`workspace::enter(app, "machining")`, `machining::active`).
+  - It runs on the design's model, like Design: entering goes to Design first, then swaps the ribbon for Machining's one tab and opens the card. Leaving brings back the design tab that was showing and closes the card.
+  - The Machining tab is no longer in the Design ribbon; any Machining command started elsewhere (the search, a shortcut) switches to the workspace first, so there is one way in.
+  - It is a built-in-style workspace, not a plugin workspace: no layout switch, just a flag on `app.machining` that `visible_tabs`, the switcher and the app bar read. Render, Drawing or a plugin workspace win over the flag, and entering any of them clears it.
+  - Ribbon: Setup | Tool Library | 2D (2D Contour, Pocket, Adaptive Clearing, Drill) | Actions (Simulate, Post). The switcher icon reuses `extrude_cut`, so no new icon or attribution row.
+  - The 2D buttons are commands too (`machining.contour`, `.pocket`, `.adaptive`, `.drill`): `machining.operation.add` with the kind fixed and the setup (default the last) and tool (default the library's first) optional. From the ribbon they use the card's setup and tool, and add a setup when there is none.
+- **Operation editor tabs**: Tool (the cutter, with its sizes and feeds), Geometry (the face or holes, cut side, holding tabs), Heights (clearance, bottom offset), Passes (direction, stock to leave, stepdown, peck, load), Linking (how the cutter moves between cuts). Linking has no settings of its own yet: retracts go to the clearance height, plunges at the tool's plunge feed.
 - **Crate names**: `feature-machining` and `engine-machining`, so they can't collide with upstream's planned CamCraft or its `feature-cam` / `engine-cam` (lift cams).
 - **Toolpath maths in `feature-machining`, not `solidcore/`**: this deliberately breaks the upstream layering rule, to keep the fork separate.
 - **Sidecar file, not the design file**: the project is saved as `<design stem>.machining.json` beside the design.
@@ -132,6 +139,7 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
 7. Drilling/boring. *(done)*
 8. Adaptive clearing. *(done)*
 9. Simulation. *(done)*
+10. Machining as its own workspace, with the tabbed operation editor. *(done)*
 
 ## Build notes
 - **Check the real app, not only tests.** The bite 1–3 tests read the ribbon table and passed while the real ribbon was fine, but the user's PC ran an old local `arlen` commit (6ce710c480, never pushed) because `git pull` stopped on the diverged branch. Ask for `git log -1 --oneline` when the app looks wrong.

@@ -21,6 +21,10 @@ pub fn word_cased(name: &str) -> String {
     if name == crate::machining::TAB {
         return crate::machining::TAB_LABEL.to_string();
     }
+    // "2D" stays as it is written (the Machining and Insert tabs' 2D panels).
+    if name == "2D" {
+        return name.to_string();
+    }
     name.split_whitespace()
         .map(|word| {
             let lower = word.to_lowercase();
@@ -71,8 +75,20 @@ pub fn tab_label(tab: &str) -> &str {
 /// Workspace switching has one lifecycle for menus and automation.
 pub fn enter(app: &mut crate::SolveApp, workspace: &str) -> Result<(), String> {
     if workspace.starts_with("plugin:") {
+        crate::machining::leave_workspace(app);
         return crate::plugin_workspaces::enter(app, workspace);
     }
+    // Machining (fork-only): the design's model with Machining's own ribbon.
+    if workspace == crate::machining::WORKSPACE {
+        if crate::machining::active(app) {
+            return Ok(());
+        }
+        crate::machining::leave_workspace(app);
+        enter(app, "design")?;
+        crate::machining::enter_workspace(app);
+        return Ok(());
+    }
+    crate::machining::leave_workspace(app);
     if !matches!(workspace, "design" | "render" | "drawing") {
         return Err(tr!(app, "ui.plugin_workspace.unknown").to_owned());
     }
@@ -948,10 +964,17 @@ pub const SECTIONS: &[Section] = &[
             "generator.insert",
         ],
     },
-    // Machining (fork-only, crates/ui-egui/src/machining): one panel a bite.
-    // One button opens the Machining card; New Setup is inside it, and the project saves with the design.
+    // Machining (fork-only, crates/ui-egui/src/machining): the Machining workspace's one tab.
+    // Setup opens the card; the operations are added to its setup, cutting the face picked.
     Section { tab: crate::machining::TAB, panel: "SETUP", promoted: 1, ids: &["machining.project"] },
     Section { tab: crate::machining::TAB, panel: "LIBRARY", promoted: 1, ids: &["machining.tools.list"] },
+    Section {
+        tab: crate::machining::TAB,
+        panel: "2D",
+        promoted: 4,
+        ids: &["machining.contour", "machining.pocket", "machining.adaptive", "machining.drill"],
+    },
+    Section { tab: crate::machining::TAB, panel: "ACTIONS", promoted: 2, ids: &["machining.simulate", "machining.post"] },
     Section { tab: "INSERT", panel: "LINKS", promoted: 2, ids: &["component.update_links", "component.break_link"] },
     // Notes (#1631) sit with Measure: both mark up the model where you point, for review.
     Section {
@@ -1334,6 +1357,7 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("view.save", "Save View"),
     // Machining (fork-only)
     ("machining.project", "Setup"),
+    ("machining.post", "Post"),
 ];
 
 pub fn ribbon_button_label(command: &CommandSpec) -> &str {
@@ -1541,11 +1565,8 @@ pub struct SpecialtyTab {
     pub icon: &'static str,
 }
 
-pub const SPECIALTY_TABS: &[SpecialtyTab] = &[
-    SpecialtyTab { tab: "SHEET METAL", icon: "sheet" },
-    SpecialtyTab { tab: "WELDMENTS", icon: "frame_member" },
-    SpecialtyTab { tab: crate::machining::TAB, icon: "list" },
-];
+pub const SPECIALTY_TABS: &[SpecialtyTab] =
+    &[SpecialtyTab { tab: "SHEET METAL", icon: "sheet" }, SpecialtyTab { tab: "WELDMENTS", icon: "frame_member" }];
 
 /// A tab's row in the toolbar menu: the icon of the command that leads the tab (Model › Create ›
 /// Extrude, Inspect › Measure, View › Views and so on).
@@ -1596,6 +1617,9 @@ pub fn visible_tabs(app: &crate::SolveApp) -> Vec<&'static str> {
     }
     if crate::render_workspace::active(app) {
         return Vec::new();
+    }
+    if crate::machining::active(app) {
+        return vec![crate::machining::TAB];
     }
     if !app.toolbar_custom.tab_order.is_empty() {
         return ordered_tabs(app, &app.toolbar_custom.tab_order);
