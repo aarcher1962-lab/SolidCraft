@@ -2,6 +2,15 @@
 
 A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working notes, not a design doc.
 
+## Pull and rebuild (on the PC, in `C:\Dev\solidcraft`)
+```powershell
+git pull origin arlen
+```
+```powershell
+cargo run --release -p solidcraft
+```
+Or both in one go: `.\scripts\arlen-pull-and-run.ps1` (if Windows blocks scripts: `powershell -ExecutionPolicy Bypass -File .\scripts\arlen-pull-and-run.ps1`).
+
 ## Where things live
 - `crates/feature-machining`: the project model and toolpath maths on plain values. No UI, no kernel.
 - `crates/engine-machining/src/geometry.rs`: reads a picked face's exact outline from the kernel.
