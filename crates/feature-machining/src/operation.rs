@@ -84,6 +84,56 @@ impl Tabs {
     }
 }
 
+/// How an operation's depth is split into passes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepMode {
+    /// The operation's own choice: the tool's stepdown (adaptive clearing: levels twice the
+    /// tool deep, within its flutes; drilling: pecks as set, boring the tool's stepdown a turn).
+    #[default]
+    Auto,
+    /// This many equal passes.
+    Passes,
+    /// Equal passes no deeper than this.
+    Depth,
+}
+
+/// Most passes an operation may be asked for.
+pub const MAX_STEP_PASSES: u32 = 10_000;
+
+/// An operation's stepdown: automatic, a number of passes or a pass depth. Both numbers are
+/// kept whichever is chosen, so switching back and forth keeps what was typed (0: not set yet).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stepdown {
+    pub mode: StepMode,
+    pub passes: u32,
+    /// mm.
+    pub depth: f64,
+}
+
+impl Stepdown {
+    /// Refuses a pass count or depth that can't be cut with.
+    pub fn validate(&self) -> Result<()> {
+        if self.passes > MAX_STEP_PASSES || (self.mode == StepMode::Passes && self.passes == 0) {
+            return Err(MachiningError::Invalid(format!("the number of passes must be between 1 and {MAX_STEP_PASSES}")));
+        }
+        if !(self.depth == 0.0 || (self.depth >= 0.01 && self.depth <= 500.0)) || (self.mode == StepMode::Depth && self.depth == 0.0) {
+            return Err(MachiningError::Invalid("the pass depth must be between 0.01 and 500 mm".into()));
+        }
+        Ok(())
+    }
+
+    /// The deepest step for a cut `total` mm deep: `auto` unless a count or depth is chosen.
+    pub fn step(&self, total: f64, auto: f64) -> f64 {
+        match self.mode {
+            StepMode::Auto => auto,
+            StepMode::Passes => total / f64::from(self.passes.max(1)),
+            StepMode::Depth => self.depth,
+        }
+    }
+}
+
 /// A 2D contour: follow a face's outer outline down to its height, in depth passes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -100,6 +150,8 @@ pub struct Contour {
     pub clearance: f64,
     /// Holding tabs left on the deepest passes.
     pub tabs: Tabs,
+    /// How the depth is split into passes.
+    pub stepdown: Stepdown,
 }
 
 impl Default for Contour {
@@ -112,6 +164,7 @@ impl Default for Contour {
             stock_to_leave: 0.0,
             clearance: 5.0,
             tabs: Tabs::default(),
+            stepdown: Stepdown::default(),
         }
     }
 }
@@ -128,7 +181,8 @@ impl Contour {
         if !(self.clearance >= 0.5 && self.clearance <= 500.0) {
             return Err(MachiningError::Invalid("the clearance must be between 0.5 and 500 mm".into()));
         }
-        self.tabs.validate()
+        self.tabs.validate()?;
+        self.stepdown.validate()
     }
 }
 
@@ -146,18 +200,34 @@ pub struct Pocket {
     pub stock_to_leave: f64,
     /// Rapid moves run this far above the stock top (mm).
     pub clearance: f64,
+    /// How the depth is split into passes.
+    pub stepdown: Stepdown,
 }
 
 impl Default for Pocket {
     fn default() -> Self {
-        Self { face: FaceRef::default(), direction: Direction::Climb, bottom_offset: 0.0, stock_to_leave: 0.0, clearance: 5.0 }
+        Self {
+            face: FaceRef::default(),
+            direction: Direction::Climb,
+            bottom_offset: 0.0,
+            stock_to_leave: 0.0,
+            clearance: 5.0,
+            stepdown: Stepdown::default(),
+        }
     }
 }
 
 impl Pocket {
     /// Refuses values a pocket can't cut with (the same ranges as a contour's).
     pub fn validate(&self) -> Result<()> {
-        Contour { bottom_offset: self.bottom_offset, stock_to_leave: self.stock_to_leave, clearance: self.clearance, ..Contour::default() }.validate()
+        Contour {
+            bottom_offset: self.bottom_offset,
+            stock_to_leave: self.stock_to_leave,
+            clearance: self.clearance,
+            stepdown: self.stepdown,
+            ..Contour::default()
+        }
+        .validate()
     }
 }
 
@@ -178,8 +248,16 @@ pub struct Adaptive {
     pub clearance: f64,
     /// The widest sideways bite (mm); 0 takes a tenth of the tool's diameter.
     pub load: f64,
-    /// The deepest level cut in one go (mm); 0 takes twice the tool's diameter, within its flutes.
+    /// Read from older projects only: the deepest level (mm), now kept as the stepdown's depth
+    /// (see [`Adaptive::upgrade`]); 0 once read.
+    #[serde(skip_serializing_if = "is_zero")]
     pub level_depth: f64,
+    /// How the depth is split into levels; automatic: twice the tool, within its flutes.
+    pub stepdown: Stepdown,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 impl Default for Adaptive {
@@ -192,6 +270,7 @@ impl Default for Adaptive {
             clearance: 5.0,
             load: 0.0,
             level_depth: 0.0,
+            stepdown: Stepdown::default(),
         }
     }
 }
@@ -205,7 +284,25 @@ impl Adaptive {
         if !(self.level_depth == 0.0 || (self.level_depth >= 0.05 && self.level_depth <= 500.0)) {
             return Err(MachiningError::Invalid("the level depth must be 0 (automatic) or between 0.05 and 500 mm".into()));
         }
-        Contour { bottom_offset: self.bottom_offset, stock_to_leave: self.stock_to_leave, clearance: self.clearance, ..Contour::default() }.validate()
+        Contour {
+            bottom_offset: self.bottom_offset,
+            stock_to_leave: self.stock_to_leave,
+            clearance: self.clearance,
+            stepdown: self.stepdown,
+            ..Contour::default()
+        }
+        .validate()
+    }
+
+    /// Moves an older project's level depth into the stepdown: a level depth was a pass depth.
+    pub fn upgrade(&mut self) {
+        if self.level_depth > 0.0 {
+            if self.stepdown.mode == StepMode::Auto {
+                self.stepdown.mode = StepMode::Depth;
+            }
+            self.stepdown.depth = self.level_depth;
+            self.level_depth = 0.0;
+        }
     }
 }
 
@@ -228,11 +325,14 @@ pub struct Drill {
     pub peck: f64,
     /// Rapid moves run this far above the stock top (mm).
     pub clearance: f64,
+    /// How each hole's depth is split: pecks for a plunge, turns for a helix. Automatic: the
+    /// peck depth above, and the tool's stepdown a turn.
+    pub stepdown: Stepdown,
 }
 
 impl Default for Drill {
     fn default() -> Self {
-        Self { faces: Vec::new(), direction: Direction::Climb, bottom_offset: 0.0, peck: 0.0, clearance: 5.0 }
+        Self { faces: Vec::new(), direction: Direction::Climb, bottom_offset: 0.0, peck: 0.0, clearance: 5.0, stepdown: Stepdown::default() }
     }
 }
 
@@ -248,7 +348,7 @@ impl Drill {
         if !(self.peck >= 0.0 && self.peck <= 100.0) {
             return Err(MachiningError::Invalid("the peck depth must be between 0 and 100 mm".into()));
         }
-        Contour { bottom_offset: self.bottom_offset, clearance: self.clearance, ..Contour::default() }.validate()
+        Contour { bottom_offset: self.bottom_offset, clearance: self.clearance, stepdown: self.stepdown, ..Contour::default() }.validate()
     }
 }
 
@@ -279,6 +379,33 @@ impl Kind {
             Kind::Pocket(p) => p.clearance,
             Kind::Drill(d) => d.clearance,
             Kind::Adaptive(a) => a.clearance,
+        }
+    }
+
+    /// How its depth is split into passes.
+    pub fn stepdown(&self) -> Stepdown {
+        match self {
+            Kind::Contour(c) => c.stepdown,
+            Kind::Pocket(p) => p.stepdown,
+            Kind::Drill(d) => d.stepdown,
+            Kind::Adaptive(a) => {
+                let mut a = a.clone();
+                a.upgrade();
+                a.stepdown
+            }
+        }
+    }
+
+    /// Where its stepdown is kept, to change it.
+    pub fn stepdown_mut(&mut self) -> &mut Stepdown {
+        match self {
+            Kind::Contour(c) => &mut c.stepdown,
+            Kind::Pocket(p) => &mut p.stepdown,
+            Kind::Drill(d) => &mut d.stepdown,
+            Kind::Adaptive(a) => {
+                a.upgrade();
+                &mut a.stepdown
+            }
         }
     }
 

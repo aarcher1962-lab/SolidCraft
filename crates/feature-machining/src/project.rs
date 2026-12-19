@@ -12,8 +12,9 @@ use crate::{MachiningError, Result};
 /// The sidecar format this build writes. A file with a higher number is refused rather than
 /// read half-way, so an older build never drops what a newer one saved.
 /// 1: setups with names. 2: setups gain stock and a work origin. 3: setups gain operations.
-/// 4: pockets, drilling and holding tabs. 5: adaptive clearing.
-pub const FORMAT: u32 = 5;
+/// 4: pockets, drilling and holding tabs. 5: adaptive clearing. 6: every operation's stepdown
+/// (automatic, a number of passes or a pass depth); adaptive clearing's level depth moves into it.
+pub const FORMAT: u32 = 6;
 
 /// The largest sidecar read (bytes). Projects are small; anything bigger is not ours.
 pub const MAX_SIDECAR_BYTES: usize = 8 * 1024 * 1024;
@@ -80,6 +81,11 @@ impl Project {
             }
             for op in &setup.operations {
                 op.validate().map_err(|e| MachiningError::BadProject(format!("operation \"{}\": {e}", op.name)))?;
+            }
+        }
+        for op in project.setups.iter_mut().flat_map(|s| s.operations.iter_mut()) {
+            if let crate::Kind::Adaptive(a) = &mut op.kind {
+                a.upgrade();
             }
         }
         project.format = FORMAT;
@@ -277,6 +283,22 @@ mod tests {
         assert_eq!(back, p);
         assert_eq!(back.setups[0].name, "Setup 1");
         assert_eq!(back.setups[1].name, "Back side");
+    }
+
+    #[test]
+    fn an_older_adaptive_level_depth_becomes_its_pass_depth() {
+        let mut p = Project::default();
+        let setup = p.add_setup(None).expect("room");
+        let tool = crate::Library::starter().tools.into_iter().next().expect("a starter tool");
+        let kind = crate::Kind::Adaptive(crate::Adaptive { level_depth: 4.0, ..crate::Adaptive::default() });
+        p.add_operation(setup, None, tool, kind).expect("added");
+        let old = p.to_json().expect("writes").replace("\"format\": 6", "\"format\": 5");
+        assert!(old.contains("level_depth"));
+        let read = Project::from_json(&old).expect("reads");
+        let crate::Kind::Adaptive(a) = &read.setups[0].operations[0].kind else { panic!("adaptive") };
+        assert_eq!(a.level_depth, 0.0);
+        assert_eq!(a.stepdown, crate::Stepdown { mode: crate::StepMode::Depth, passes: 0, depth: 4.0 });
+        assert!(!read.to_json().expect("writes").contains("level_depth"), "written as the stepdown only");
     }
 
     #[test]

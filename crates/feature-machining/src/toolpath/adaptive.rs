@@ -25,7 +25,7 @@ use cavalier_contours::polyline::{PlineSource, PlineSourceMut, Polyline};
 use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
 
 use super::{Builder, FEED_HEIGHT, MAX_ISLANDS, MAX_MOVES, MAX_PASSES, MAX_RINGS, Move, Seg, Toolpath, cut_depths, cut_round, pass_depths};
-use crate::operation::{Adaptive, Direction};
+use crate::operation::{Adaptive, Direction, Stepdown};
 use crate::profile::Profile;
 use crate::tools::{Shape as ToolShape, Tool};
 use crate::{MachiningError, Result};
@@ -1027,8 +1027,10 @@ pub fn adaptive(outer: &Profile, islands: &[Profile], a: &Adaptive, tool: &Tool,
             MAX_LOAD * d
         )));
     }
-    let (bottom, _) = cut_depths(outer.z + a.bottom_offset, tool, stock_top)?;
-    let level = if a.level_depth == 0.0 { (2.0 * d).min(tool.flute_length) } else { a.level_depth };
+    let (bottom, _) = cut_depths(outer.z + a.bottom_offset, tool, stock_top, &Stepdown::default())?;
+    let mut chosen = a.clone();
+    chosen.upgrade();
+    let level = chosen.stepdown.step(stock_top - bottom, (2.0 * d).min(tool.flute_length));
     if level > tool.flute_length + 1e-9 {
         return Err(MachiningError::Invalid(format!("the level depth ({level:.2} mm) is more than the tool's {:.2} mm flutes", tool.flute_length)));
     }
@@ -1312,8 +1314,13 @@ mod tests {
         let r = t.diameter / 2.0;
         let island = rect(12.0, 8.0, 20.0, 13.0);
         let a = Adaptive { stock_to_leave: 0.3, level_depth: 4.0, direction: Direction::Conventional, ..Adaptive::default() };
-        let path = adaptive(&rect(0.0, 0.0, 32.0, 21.0), &[island], &a, &t, 7.0).expect("adaptive");
+        let path = adaptive(&rect(0.0, 0.0, 32.0, 21.0), std::slice::from_ref(&island), &a, &t, 7.0).expect("adaptive");
         assert_eq!(path.passes, 2, "7 mm in levels of at most 4");
+        // The same as a chosen pass depth, and three levels when asked for three.
+        let chosen = Adaptive { level_depth: 0.0, stepdown: Stepdown { mode: crate::StepMode::Depth, passes: 0, depth: 4.0 }, ..a.clone() };
+        assert_eq!(adaptive(&rect(0.0, 0.0, 32.0, 21.0), std::slice::from_ref(&island), &chosen, &t, 7.0).expect("4 mm").passes, 2);
+        let three = Adaptive { level_depth: 0.0, stepdown: Stepdown { mode: crate::StepMode::Passes, passes: 3, depth: 0.0 }, ..a.clone() };
+        assert_eq!(adaptive(&rect(0.0, 0.0, 32.0, 21.0), std::slice::from_ref(&island), &three, &t, 7.0).expect("3 levels").passes, 3);
         let sim = simulate(&path, r, 0.3, [0.0, 0.0, 32.0, 21.0], &[[12.0, 8.0, 20.0, 13.0]], 7.0, t.cutting.stepdown);
         assert_eq!(sim.crashes, 0, "rapids into material");
         let load = DEFAULT_LOAD * t.diameter;

@@ -226,6 +226,21 @@ fn a_pocket_clears_round_a_boss_and_over_a_hole() {
     let path = s.execute("machining.toolpath", &json!({"operation": op})).expect("toolpath");
     // Stock top: 1 mm over the boss; the floor is the block's top: 6 mm in 1 mm passes.
     assert_eq!(path["passes"], 6);
+    // The stepdown chosen per operation: a number of passes, a pass depth, or back to automatic.
+    let passes = |s: &mut solidcraft_engine::Session| s.execute("machining.toolpath", &json!({"operation": op})).expect("toolpath")["passes"].clone();
+    let two = s.execute("machining.operation.edit", &json!({"operation": op, "stepdown": {"mode": "passes", "passes": 2}})).expect("two passes");
+    assert_eq!(two["project"]["setups"][0]["operations"][0]["stepdown"], json!({"mode": "passes", "passes": 2, "depth": 0.0}));
+    assert_eq!(passes(&mut s), 2);
+    s.execute("machining.operation.edit", &json!({"operation": op, "stepdown": {"mode": "depth", "depth": 4.0}})).expect("4 mm");
+    assert_eq!(passes(&mut s), 2, "6 mm in passes of at most 4");
+    let auto = s.execute("machining.operation.edit", &json!({"operation": op, "stepdown": {"mode": "auto"}})).expect("auto");
+    assert_eq!(auto["project"]["setups"][0]["operations"][0]["stepdown"], json!({"mode": "auto", "passes": 2, "depth": 4.0}), "typed values kept");
+    assert_eq!(passes(&mut s), 6);
+    for bad in [json!({"mode": "passes", "passes": 0}), json!({"mode": "depth", "depth": -1.0}), json!({"mode": "sideways"}), json!({"passes": 1e12})]
+    {
+        assert!(s.execute("machining.operation.edit", &json!({"operation": op, "stepdown": bad})).is_err(), "{bad}");
+    }
+    s.execute("machining.operation.edit", &json!({"operation": op, "stepdown": {"passes": 0, "depth": 0.0}})).expect("cleared");
     let r = 3.175 / 2.0;
     let floor_points: Vec<[f64; 3]> = path["preview"]
         .as_array()

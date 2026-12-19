@@ -21,7 +21,7 @@ pub mod sim;
 pub mod toolpath;
 pub mod tools;
 
-pub use operation::{Adaptive, Contour, Direction, Drill, FaceRef, Kind, Operation, Pocket, Side, Tabs};
+pub use operation::{Adaptive, Contour, Direction, Drill, FaceRef, Kind, Operation, Pocket, Side, StepMode, Stepdown, Tabs};
 pub use profile::{Hole, Profile, Vertex};
 pub use project::{FORMAT, MAX_SIDECAR_BYTES, Project, Setup, legacy_sidecar_path, sidecar_path};
 pub use setup::{Bounds, OriginCorner, OriginHeight, Stock, WorkOrigin, to_work};

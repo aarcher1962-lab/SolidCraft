@@ -6,7 +6,7 @@ use serde_json::Value;
 use solidcraft_engine::params::bad;
 use solidcraft_engine::{Result, Session};
 use solidcraft_feature_machining::toolpath::{self, Move};
-use solidcraft_feature_machining::{Adaptive, Contour, Direction, Drill, FaceRef, Kind, Operation, Pocket, Project, Side};
+use solidcraft_feature_machining::{Adaptive, Contour, Direction, Drill, FaceRef, Kind, Operation, Pocket, Project, Side, StepMode};
 
 use crate::{ProjectReport, geometry, model_bounds, reply, report, store, tools};
 
@@ -52,9 +52,13 @@ pub struct AddParams {
     /// Adaptive clearing: the widest sideways bite (mm; 0 for a tenth of the tool).
     #[serde(default)]
     pub load: Option<f64>,
-    /// Adaptive clearing: the deepest level cut in one go (mm; 0 for twice the tool, within its flutes).
+    /// Adaptive clearing: the deepest level cut in one go (mm; 0 for twice the tool, within its
+    /// flutes). The same as `stepdown` {mode: depth, depth} (0: {mode: auto}).
     #[serde(default)]
     pub level_depth: Option<f64>,
+    /// How the depth is split into passes: any of mode (auto|passes|depth), passes, depth (mm).
+    #[serde(default)]
+    pub stepdown: Option<StepdownChange>,
 }
 
 /// The kinds of operation `machining.operation.add` makes.
@@ -78,6 +82,21 @@ pub struct TabsChange {
     pub width: Option<f64>,
     #[serde(default)]
     pub height: Option<f64>,
+}
+
+/// Stepdown values to change; missing ones keep their value.
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StepdownChange {
+    /// auto (the operation's own choice), passes (that many equal passes) or depth (equal
+    /// passes no deeper than that).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub mode: Option<StepMode>,
+    #[serde(default)]
+    pub passes: Option<u32>,
+    #[serde(default)]
+    pub depth: Option<f64>,
 }
 
 /// `machining.operation.edit`'s parameters.
@@ -117,9 +136,13 @@ pub struct EditParams {
     /// Adaptive clearing: the widest sideways bite (mm; 0 for a tenth of the tool).
     #[serde(default)]
     pub load: Option<f64>,
-    /// Adaptive clearing: the deepest level cut in one go (mm; 0 for twice the tool, within its flutes).
+    /// Adaptive clearing: the deepest level cut in one go (mm; 0 for twice the tool, within its
+    /// flutes). The same as `stepdown` {mode: depth, depth} (0: {mode: auto}).
     #[serde(default)]
     pub level_depth: Option<f64>,
+    /// How the depth is split into passes: any of mode (auto|passes|depth), passes, depth (mm).
+    #[serde(default)]
+    pub stepdown: Option<StepdownChange>,
 }
 
 /// `machining.operation.remove`'s parameters.
@@ -209,6 +232,7 @@ struct Changes {
     peck: Option<f64>,
     load: Option<f64>,
     level_depth: Option<f64>,
+    stepdown: Option<StepdownChange>,
 }
 
 /// Applies `ch` to an operation's kind; refuses values its kind doesn't have.
@@ -272,10 +296,23 @@ fn apply(kind: &mut Kind, ch: &Changes) -> std::result::Result<(), String> {
             if let Some(v) = ch.load {
                 a.load = v;
             }
-            if let Some(v) = ch.level_depth {
-                a.level_depth = v;
-            }
             set(&mut a.direction, &mut a.bottom_offset, &mut a.stock_to_leave, &mut a.clearance, ch);
+        }
+    }
+    let step = kind.stepdown_mut();
+    if let Some(v) = ch.level_depth {
+        step.mode = if v == 0.0 { StepMode::Auto } else { StepMode::Depth };
+        step.depth = v;
+    }
+    if let Some(c) = ch.stepdown {
+        if let Some(v) = c.mode {
+            step.mode = v;
+        }
+        if let Some(v) = c.passes {
+            step.passes = v;
+        }
+        if let Some(v) = c.depth {
+            step.depth = v;
         }
     }
     Ok(())
@@ -362,6 +399,7 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> Result<Value> {
         peck: a.peck,
         load: a.load,
         level_depth: a.level_depth,
+        stepdown: a.stepdown,
     };
     apply(&mut kind, &changes).map_err(|e| bad(CMD, e))?;
     let model = model_bounds(s);
@@ -404,6 +442,7 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         peck: e.peck,
         load: e.load,
         level_depth: e.level_depth,
+        stepdown: e.stepdown,
     };
     // Try the changes on a copy first, so a value its kind doesn't have changes nothing.
     let mut kind = store::with(s, CMD, |entry| {

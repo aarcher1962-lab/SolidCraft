@@ -114,6 +114,12 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - The card shows the gouged area and deepest gouge, and the area and thickest stock left. Left stock is normal mid-job and where you meant it (tabs, a face you haven't machined yet); gouges never are.
   - Only shown bodies count, as `view.pick` sees them; a hidden body is not part of the check.
   - Drawing fix found here: the viewport uses a perspective camera, and drawing columns row by row from the far corner let a tall wall cover floor in front of it. Columns are now drawn by their distance from the eye (in columns, X plus Y), which never draws one over a column it hides.
+- **Stepdown per operation** (after the design check): each operation's Stepdown row offers Automatic, Passes or Pass depth (the kit's segmented control, which is its radio-button group).
+  - Automatic is what each kind did before: contours and pockets use the tool's stepdown; adaptive clearing levels twice the tool deep, within its flutes; drilling plunges by the Peck depth (0 drills in one go) and bores at the tool's stepdown a turn. The note under the row says the value.
+  - Passes: that many equal passes. Pass depth: equal passes no deeper than that. For drilling a pass is a peck (plunges) or a helix turn (boring); the Peck row only shows under Automatic.
+  - Both numbers are kept whichever mode is on, so switching back and forth keeps what was typed. A number not typed yet starts at what the operation cuts now (the toolpath's pass count, or the automatic depth).
+  - Commands: `stepdown: {mode?: auto|passes|depth, passes?, depth?}` on `machining.operation.add`/`edit`. Adaptive's old `level_depth` is still accepted and means `{mode: depth, depth}` (0: auto).
+  - Sidecar format 6 stores `stepdown` on every operation; an older adaptive operation's `level_depth` is read as its pass depth and no longer written. The card's separate Level depth row is gone.
 - **Sidecar format 3** adds `operations` per setup. Setups and operations share one id sequence. Format 2 files load with no operations.
 
 ## Bites

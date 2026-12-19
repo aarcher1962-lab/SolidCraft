@@ -132,7 +132,10 @@ pub static COMMANDS: &[CommandSpec] = &[
              face? ({body, index}; default: the face picked in the design; flat and square to Z; a pocket's floor), \
              name?, side? (contours only: outside|inside|on), direction? (climb|conventional), bottom_offset? (mm below (-) or above the face), \
              stock_to_leave? (mm), clearance? (mm above the stock), tabs? (contours only: {count?, width?, height?}: holding tabs left on the deepest passes; count 0 for none), \
-             load? (adaptive: widest sideways bite, mm; 0 = a tenth of the tool), level_depth? (adaptive: mm per level; 0 = twice the tool, within its flutes) \
+             load? (adaptive: widest sideways bite, mm; 0 = a tenth of the tool), level_depth? (adaptive: mm per level; 0 = twice the tool, within its flutes; the same as stepdown depth), \
+             stepdown? ({mode?: auto|passes|depth, passes?, depth? (mm)}: auto is the tool's stepdown (adaptive: levels twice the tool, \
+             within its flutes; drill: the peck, and the tool's stepdown a helix turn); passes: that many equal passes (drill: pecks or turns); \
+             depth: equal passes no deeper than that; the other number is kept) \
              → operation (its id), project. A 2D contour round the face's outer outline",
         ),
     CommandSpec::new("machining.operation.edit", "Edit Operation", solidcraft_engine::checked!("machining.operation.edit", ops::edit))
@@ -142,7 +145,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .contract(&OPERATION_EDIT_CONTRACT)
         .output(output_schema_for::<ops::OperationChanged>)
-        .params("operation (id), name?, tool? (library tool id, copied in), face?, side?, direction?, bottom_offset?, stock_to_leave?, clearance?, tabs? ({count?, width?, height?}), faces? (drill), peck? (drill), load? (adaptive), level_depth? (adaptive) → operation, project"),
+        .params("operation (id), name?, tool? (library tool id, copied in), face?, side?, direction?, bottom_offset?, stock_to_leave?, clearance?, tabs? ({count?, width?, height?}), faces? (drill), peck? (drill), load? (adaptive), level_depth? (adaptive), stepdown? ({mode?: auto|passes|depth, passes?, depth?}) → operation, project"),
     CommandSpec::new("machining.operation.remove", "Remove Operation", solidcraft_engine::checked!("machining.operation.remove", ops::remove))
         .icon("delete")
         .read_only()

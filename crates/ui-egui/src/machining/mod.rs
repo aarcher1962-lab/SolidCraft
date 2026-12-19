@@ -8,7 +8,9 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use solidcraft_feature_machining::{Bounds, Direction, Kind, Operation, OriginCorner, OriginHeight, Side, Stock, Tabs, WorkOrigin};
+use solidcraft_feature_machining::{
+    Bounds, Direction, Kind, Operation, OriginCorner, OriginHeight, Side, StepMode, Stepdown, Stock, Tabs, WorkOrigin,
+};
 
 use crate::{SolveApp, ui_kit};
 
@@ -285,6 +287,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         Err(e) => Err(e.clone()),
     });
     let op_draft = app.machining.op_draft;
+    let passes = app.machining.path.as_ref().and_then(|p| p.summary.as_ref().ok().map(|(n, _, _)| *n));
     let posted = app.machining.posted.clone();
     let mut new_op_draft = op_draft;
     let error = app.machining.error.clone();
@@ -346,6 +349,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     summary: summary.as_ref(),
                     draft: op_draft.as_ref(),
                     posted: posted.as_deref(),
+                    passes,
                 };
                 operation_fields(ui, &text, &view, &mut new_op_draft, &mut actions);
                 if !setup.operations.is_empty() {
@@ -434,7 +438,13 @@ struct Texts {
     new_drill: String,
     new_adaptive: String,
     load: String,
-    level_depth: String,
+    stepdown: String,
+    step_modes: [String; 3],
+    pass_count: String,
+    pass_depth: String,
+    step_auto: String,
+    step_auto_adaptive: String,
+    step_auto_drill: String,
     automatic: String,
     peck: String,
     holes: String,
@@ -493,7 +503,17 @@ impl Texts {
             new_drill: tr!(app, "ui.machining.new_drill").to_string(),
             new_adaptive: tr!(app, "ui.machining.new_adaptive").to_string(),
             load: tr!(app, "ui.machining.load").to_string(),
-            level_depth: tr!(app, "ui.machining.level_depth").to_string(),
+            stepdown: tr!(app, "ui.machining.stepdown").to_string(),
+            step_modes: [
+                tr!(app, "ui.machining.step_auto").to_string(),
+                tr!(app, "ui.machining.step_passes").to_string(),
+                tr!(app, "ui.machining.step_depth").to_string(),
+            ],
+            pass_count: tr!(app, "ui.machining.pass_count").to_string(),
+            pass_depth: tr!(app, "ui.machining.pass_depth").to_string(),
+            step_auto: tr!(app, "ui.machining.step_auto_note", depth = "{depth}").to_string(),
+            step_auto_adaptive: tr!(app, "ui.machining.step_auto_adaptive", depth = "{depth}").to_string(),
+            step_auto_drill: tr!(app, "ui.machining.step_auto_drill", depth = "{depth}").to_string(),
             automatic: tr!(app, "ui.machining.automatic_note").to_string(),
             peck: tr!(app, "ui.machining.peck").to_string(),
             holes: tr!(app, "ui.machining.holes", count = "{count}").to_string(),
@@ -644,6 +664,9 @@ fn read_path(key: (u32, u64, u64), reply: &Value) -> PathView {
     PathView { key, strokes, summary: Ok((passes, number("cut_length"), number("minutes"))) }
 }
 
+/// The stepdown choices, in the order the card offers them.
+const STEP_MODES: [StepMode; 3] = [StepMode::Auto, StepMode::Passes, StepMode::Depth];
+
 /// An operation's lengths as the card edits them; each `None` is a value its kind doesn't have.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Numbers {
@@ -652,9 +675,9 @@ struct Numbers {
     clearance: f64,
     tabs: Option<Tabs>,
     peck: Option<f64>,
-    /// Adaptive clearing: the load width and level depth (0 = automatic).
+    /// Adaptive clearing: the load width (0 = automatic).
     load: Option<f64>,
-    level_depth: Option<f64>,
+    stepdown: Stepdown,
 }
 
 /// An operation's side (contours only), direction and lengths.
@@ -670,7 +693,7 @@ fn settings(kind: &Kind) -> (Option<Side>, Direction, Numbers) {
                 tabs: Some(c.tabs),
                 peck: None,
                 load: None,
-                level_depth: None,
+                stepdown: kind.stepdown(),
             },
         ),
         Kind::Pocket(p) => (
@@ -683,7 +706,7 @@ fn settings(kind: &Kind) -> (Option<Side>, Direction, Numbers) {
                 tabs: None,
                 peck: None,
                 load: None,
-                level_depth: None,
+                stepdown: kind.stepdown(),
             },
         ),
         Kind::Drill(d) => (
@@ -696,7 +719,7 @@ fn settings(kind: &Kind) -> (Option<Side>, Direction, Numbers) {
                 tabs: None,
                 peck: Some(d.peck),
                 load: None,
-                level_depth: None,
+                stepdown: kind.stepdown(),
             },
         ),
         Kind::Adaptive(a) => (
@@ -709,7 +732,7 @@ fn settings(kind: &Kind) -> (Option<Side>, Direction, Numbers) {
                 tabs: None,
                 peck: None,
                 load: Some(a.load),
-                level_depth: Some(a.level_depth),
+                stepdown: kind.stepdown(),
             },
         ),
     }
@@ -726,6 +749,8 @@ struct OpsView<'a> {
     draft: Option<&'a (u32, Numbers)>,
     /// What the last post wrote.
     posted: Option<&'a str>,
+    /// The toolpath's pass count, when it has one.
+    passes: Option<u64>,
 }
 
 /// The setup's operations: the list, the New buttons, and the chosen operation's settings.
@@ -815,12 +840,50 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
     if let Some(leave) = &mut c.stock_to_leave {
         track(length_row(ui, &text.stock_to_leave, leave, 0.0..=100.0));
     }
-    if let Some(peck) = &mut c.peck {
-        track(length_row(ui, &text.peck, peck, 0.0..=100.0));
+    // The stepdown: automatic, a number of passes or a pass depth.
+    let auto_depth = match &op.kind {
+        Kind::Adaptive(_) => (2.0 * op.tool.diameter).min(op.tool.flute_length),
+        _ => op.tool.cutting.stepdown,
+    };
+    let mut mode = STEP_MODES.iter().position(|m| *m == c.stepdown.mode).unwrap_or(0);
+    let modes: Vec<&str> = text.step_modes.iter().map(String::as_str).collect();
+    let picked = ui_kit::row(ui, &text.stepdown, |ui| ui_kit::segmented(ui, &mut mode, &modes, ui_kit::Segments::default()));
+    if picked && let Some(next) = STEP_MODES.get(mode) {
+        // A count or depth not typed yet starts at what the operation cuts now.
+        let mut step = c.stepdown;
+        step.mode = *next;
+        if step.passes == 0 {
+            step.passes = view.passes.and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(1);
+        }
+        if step.depth == 0.0 {
+            step.depth = auto_depth;
+        }
+        actions.push(edit(json!({"stepdown": step})));
     }
-    if let (Some(load), Some(level)) = (&mut c.load, &mut c.level_depth) {
+    match c.stepdown.mode {
+        StepMode::Auto => {
+            let note = match &op.kind {
+                Kind::Adaptive(_) => &text.step_auto_adaptive,
+                Kind::Drill(_) => &text.step_auto_drill,
+                _ => &text.step_auto,
+            };
+            ui_kit::text(ui, &note.replace("{depth}", &format!("{auto_depth:.2}")), ui_kit::Text::Note("machining_step_auto"));
+            if let Some(peck) = &mut c.peck {
+                track(length_row(ui, &text.peck, peck, 0.0..=100.0));
+            }
+        }
+        StepMode::Passes => {
+            track(ui_kit::row(ui, &text.pass_count, |ui| {
+                let r = ui_kit::number_field(ui, &mut c.stepdown.passes, 1..=solidcraft_feature_machining::operation::MAX_STEP_PASSES, 0.05, "");
+                (r.changed(), r.drag_stopped() || (r.changed() && !r.dragged()))
+            }));
+        }
+        StepMode::Depth => {
+            track(length_row(ui, &text.pass_depth, &mut c.stepdown.depth, 0.01..=500.0));
+        }
+    }
+    if let Some(load) = &mut c.load {
         track(length_row(ui, &text.load, load, 0.0..=100.0));
-        track(length_row(ui, &text.level_depth, level, 0.0..=500.0));
         ui_kit::text(ui, &text.automatic, ui_kit::Text::Note("machining_automatic"));
     }
     track(length_row(ui, &text.clearance, &mut c.clearance, 0.5..=500.0));
@@ -849,8 +912,8 @@ fn operation_fields(ui: &mut egui::Ui, text: &Texts, view: &OpsView, new_draft: 
             if let Some(load) = c.load {
                 map.insert("load".into(), json!(load));
             }
-            if let Some(level) = c.level_depth {
-                map.insert("level_depth".into(), json!(level));
+            if c.stepdown != saved.stepdown {
+                map.insert("stepdown".into(), json!({"passes": c.stepdown.passes, "depth": c.stepdown.depth}));
             }
         }
         actions.push(edit(changes));

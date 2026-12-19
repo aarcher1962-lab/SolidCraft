@@ -7,7 +7,7 @@ use cavalier_contours::polyline::{PlineSource, PlineSourceMut, Polyline, seg_arc
 use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::operation::{Contour, Direction, Drill, Pocket, Side};
+use crate::operation::{Contour, Direction, Drill, Pocket, Side, Stepdown};
 use crate::profile::{Hole, Profile};
 use crate::tools::Tool;
 use crate::{MachiningError, Result};
@@ -221,9 +221,10 @@ fn cut_round(b: &mut Builder, segs: &[Seg], tabs: &[(f64, f64)], z: f64, tab_top
     Ok(())
 }
 
-/// The bottom and the pass depths of a cut from `stock_top` down to `bottom`, refused when the
-/// tool's flutes are shorter than the cut is deep.
-fn cut_depths(bottom: f64, tool: &Tool, stock_top: f64) -> Result<(f64, Vec<f64>)> {
+/// The bottom and the pass depths of a cut from `stock_top` down to `bottom`, split as
+/// `stepdown` says (automatic: the tool's stepdown), refused when the tool's flutes are shorter
+/// than the cut is deep.
+fn cut_depths(bottom: f64, tool: &Tool, stock_top: f64, stepdown: &Stepdown) -> Result<(f64, Vec<f64>)> {
     if !stock_top.is_finite() {
         return Err(MachiningError::Invalid("the stock top is not a usable number".into()));
     }
@@ -234,7 +235,7 @@ fn cut_depths(bottom: f64, tool: &Tool, stock_top: f64) -> Result<(f64, Vec<f64>
             tool.flute_length
         )));
     }
-    Ok((bottom, pass_depths(stock_top, bottom, tool.cutting.stepdown)?))
+    Ok((bottom, pass_depths(stock_top, bottom, stepdown.step(depth, tool.cutting.stepdown))?))
 }
 
 /// Most rings one pocket level is cleared in; bounds work on hostile input.
@@ -262,7 +263,7 @@ pub fn pocket(outer: &Profile, islands: &[Profile], p: &Pocket, tool: &Tool, sto
     }
     p.validate()?;
     tool.validate()?;
-    let (_, depths) = cut_depths(outer.z + p.bottom_offset, tool, stock_top)?;
+    let (_, depths) = cut_depths(outer.z + p.bottom_offset, tool, stock_top, &p.stepdown)?;
 
     // The region: the wall anticlockwise, each island clockwise (a hole in the shape).
     let mut plines = vec![outer.anticlockwise_pline()];
@@ -405,6 +406,7 @@ pub fn drill(holes: &[Hole], d: &Drill, tool: &Tool, stock_top: f64) -> Result<T
     if !(d.peck >= 0.0 && d.peck <= 100.0) {
         return Err(MachiningError::Invalid("the peck depth must be between 0 and 100 mm".into()));
     }
+    d.stepdown.validate()?;
     if !d.bottom_offset.is_finite() || d.bottom_offset.abs() > 1000.0 || !(d.clearance >= 0.5 && d.clearance <= 500.0) {
         return Err(MachiningError::Invalid("the bottom offset or clearance is out of range".into()));
     }
@@ -426,7 +428,7 @@ pub fn drill(holes: &[Hole], d: &Drill, tool: &Tool, stock_top: f64) -> Result<T
                 h.radius * 2.0
             )));
         }
-        cut_depths(h.bottom + d.bottom_offset, tool, stock_top)?;
+        cut_depths(h.bottom + d.bottom_offset, tool, stock_top, &Stepdown::default())?;
     }
 
     // Nearest hole next, from the first.
@@ -447,7 +449,6 @@ pub fn drill(holes: &[Hole], d: &Drill, tool: &Tool, stock_top: f64) -> Result<T
     let lift = stock_top + FEED_HEIGHT.min(d.clearance);
     let feed = tool.cutting.feed;
     let plunge = tool.cutting.plunge_feed;
-    let pitch = tool.cutting.stepdown;
     let step = (tool.diameter * tool.cutting.stepover).max(0.01);
     let anticlockwise = d.direction == Direction::Climb;
     let mut b = Builder { moves: Vec::new(), at: None, cut: 0.0, rapid: 0.0, minutes: 0.0 };
@@ -484,7 +485,8 @@ pub fn drill(holes: &[Hole], d: &Drill, tool: &Tool, stock_top: f64) -> Result<T
             b.rapid([start[0], start[1], lift])?;
             if r <= 0.0 {
                 // Plunge, pecking when asked: lift clear after each peck, drop back just above it.
-                let peck = if d.peck > 0.0 { d.peck } else { stock_top - bottom };
+                let auto = if d.peck > 0.0 { d.peck } else { stock_top - bottom };
+                let peck = d.stepdown.step(stock_top - bottom, auto);
                 let mut z = stock_top;
                 let mut pecks = 0;
                 while z > bottom + 1e-9 {
@@ -505,6 +507,7 @@ pub fn drill(holes: &[Hole], d: &Drill, tool: &Tool, stock_top: f64) -> Result<T
                 deepest_passes = deepest_passes.max(pecks);
             } else {
                 // Helix down half a turn at a time, a full flat turn at the bottom, out by the centre.
+                let pitch = d.stepdown.step(stock_top - bottom, tool.cutting.stepdown);
                 b.line([start[0], start[1], stock_top], plunge)?;
                 let halves = ((stock_top - bottom) / (pitch / 2.0) - 1e-9).ceil().max(1.0);
                 if halves > (2 * MAX_PASSES) as f64 {
@@ -542,7 +545,7 @@ pub fn contour(profile: &Profile, c: &Contour, tool: &Tool, stock_top: f64) -> R
     if !stock_top.is_finite() {
         return Err(MachiningError::Invalid("the stock top is not a usable number".into()));
     }
-    let (bottom, depths) = cut_depths(profile.z + c.bottom_offset, tool, stock_top)?;
+    let (bottom, depths) = cut_depths(profile.z + c.bottom_offset, tool, stock_top, &c.stepdown)?;
     let depth = stock_top - bottom;
 
     // The anticlockwise outline offsets to its left (inward) for a positive distance.
@@ -962,6 +965,52 @@ mod tests {
         // Starts and ends clear of the stock.
         assert_eq!(path.moves.first().map(|m| m.to()[2]), Some(15.0));
         assert_eq!(path.moves.last().map(|m| m.to()[2]), Some(15.0));
+    }
+
+    #[test]
+    fn each_operation_takes_a_number_of_passes_or_a_pass_depth() {
+        use crate::operation::{StepMode, Stepdown};
+        let t = tool();
+        let passes = |n| Stepdown { mode: StepMode::Passes, passes: n, depth: 0.0 };
+        let depth = |d| Stepdown { mode: StepMode::Depth, passes: 0, depth: d };
+        let levels = |path: &Toolpath| {
+            let mut z: Vec<f64> = path.moves.iter().filter(|m| !matches!(m, Move::Rapid { .. })).map(|m| m.to()[2]).collect();
+            z.sort_by(|a, b| b.total_cmp(a));
+            z.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+            z
+        };
+        // A contour 10.3 deep (10 of stock, 0.3 through): 4 equal passes, or passes of at most 2.5.
+        let c = Contour { bottom_offset: -0.3, stepdown: passes(4), ..Contour::default() };
+        let path = contour(&rect(80.0, 50.0), &c, &t, 10.0).expect("four passes");
+        assert_eq!(path.passes, 4);
+        let z = levels(&path);
+        assert!(z.windows(2).all(|w| ((w[0] - w[1]) - 10.3 / 4.0).abs() < 1e-9), "{z:?}");
+        assert_eq!(z.last().copied(), Some(-0.3));
+        let c = Contour { bottom_offset: -0.3, stepdown: depth(2.5), ..Contour::default() };
+        assert_eq!(contour(&rect(80.0, 50.0), &c, &t, 10.0).expect("2.5 mm").passes, 5);
+        // Switching back to automatic forgets nothing typed, and cuts at the tool's stepdown.
+        let c = Contour { bottom_offset: -0.3, stepdown: Stepdown { mode: StepMode::Auto, passes: 4, depth: 2.5 }, ..Contour::default() };
+        assert_eq!(contour(&rect(80.0, 50.0), &c, &t, 10.0).expect("auto").passes, 11);
+        // A pocket 3 deep in one pass.
+        let p = Pocket { stepdown: passes(1), ..Pocket::default() };
+        assert_eq!(pocket(&rect(40.0, 25.0), &[], &p, &t, 3.0).expect("one pass").passes, 1);
+        // Drilling: the passes are pecks; boring: they are helix turns.
+        let bit = drill_bit(3.0);
+        let hole = Hole { x: 0.0, y: 0.0, radius: 1.5, top: 10.0, bottom: 0.0 };
+        let d = Drill { peck: 4.0, stepdown: passes(2), ..Drill::default() };
+        let plunges = drill(&[hole], &d, &bit, 10.0).expect("two pecks");
+        assert_eq!(plunges.passes, 2);
+        let d = Drill { peck: 4.0, stepdown: depth(6.0), ..Drill::default() };
+        assert_eq!(drill(&[hole], &d, &bit, 10.0).expect("6 mm pecks").passes, 2);
+        let wide = Hole { radius: 4.0, ..hole };
+        let d = Drill { stepdown: passes(3), ..Drill::default() };
+        assert_eq!(drill(&[wide], &d, &t, 10.0).expect("three turns").passes, 3);
+        // A count or depth that can't be cut is refused.
+        for bad in [passes(0), passes(20_000), depth(0.0), depth(-1.0), depth(f64::NAN), depth(1e9)] {
+            assert!(Contour { stepdown: bad, ..Contour::default() }.validate().is_err(), "{bad:?}");
+            assert!(contour(&rect(80.0, 50.0), &Contour { stepdown: bad, ..Contour::default() }, &t, 10.0).is_err(), "{bad:?}");
+            assert!(drill(&[hole], &Drill { stepdown: bad, ..Drill::default() }, &bit, 10.0).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
