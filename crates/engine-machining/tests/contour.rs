@@ -80,7 +80,10 @@ fn a_round_part_is_cut_with_arcs_and_the_picked_face_is_used() {
     let arcs: Vec<&Value> = path["moves"].as_array().expect("moves").iter().filter(|m| m["kind"] == "arc").collect();
     assert!(!arcs.is_empty(), "the circle is cut as arcs, not chords");
     for a in arcs {
-        let (x, y) = (a["to"][0].as_f64().expect("x") - a["centre"][0].as_f64().expect("cx"), a["to"][1].as_f64().expect("y") - a["centre"][1].as_f64().expect("cy"));
+        let (x, y) = (
+            a["to"][0].as_f64().expect("x") - a["centre"][0].as_f64().expect("cx"),
+            a["to"][1].as_f64().expect("y") - a["centre"][1].as_f64().expect("cy"),
+        );
         assert!(((x * x + y * y).sqrt() - r).abs() < 1e-6);
     }
 }
@@ -91,7 +94,8 @@ fn faces_that_cannot_be_contoured_are_refused() {
     s.execute("solid.cylinder", &json!({"diameter": 40, "height": 5, "body_name": "Disc"})).expect("cylinder");
     s.execute("machining.setup.add", &json!({})).expect("setup");
     let faces = s.execute("model.faces", &json!({"body": "Disc"})).expect("faces");
-    let side = faces["faces"].as_array().expect("rows").iter().find(|f| f["surface_type"] == "cylinder").and_then(|f| f["index"].as_u64()).expect("side");
+    let side =
+        faces["faces"].as_array().expect("rows").iter().find(|f| f["surface_type"] == "cylinder").and_then(|f| f["index"].as_u64()).expect("side");
     let e = s.execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "face": {"body": "Disc", "index": side}})).expect_err("curved");
     assert!(e.to_string().contains("flat face"), "{e}");
     let e = s.execute("machining.operation.add", &json!({"setup": 1, "tool": 1})).expect_err("nothing picked");
@@ -109,7 +113,8 @@ fn a_setup_posts_grbl_code_in_work_coordinates() {
     let unsaved = s.execute("machining.post", &json!({"setup": 1})).expect_err("nothing to post yet");
     assert!(unsaved.to_string().contains("no operations"), "{unsaved}");
     let bottom = flat_face(&mut s, "Plate", -1.0);
-    s.execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "face": {"body": "Plate", "index": bottom}, "bottom_offset": -0.3})).expect("contour");
+    s.execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "face": {"body": "Plate", "index": bottom}, "bottom_offset": -0.3}))
+        .expect("contour");
     let refused = s.execute("machining.post", &json!({"setup": 1})).expect_err("an unsaved design has no folder");
     assert!(refused.to_string().contains("save the design first"), "{refused}");
 
@@ -149,15 +154,22 @@ fn holding_tabs_are_set_through_the_commands() {
     let bottom = flat_face(&mut s, "Plate", -1.0);
     let model_low = flat_low(&mut s);
     let added = s
-        .execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "face": {"body": "Plate", "index": bottom}, "bottom_offset": -0.3, "tabs": {"count": 4}}))
+        .execute(
+            "machining.operation.add",
+            &json!({"setup": 1, "tool": 1, "face": {"body": "Plate", "index": bottom}, "bottom_offset": -0.3, "tabs": {"count": 4}}),
+        )
         .expect("contour");
     let op = added["operation"].as_u64().expect("id");
     assert_eq!(added["project"]["setups"][0]["operations"][0]["tabs"], json!({"count": 4, "width": 6.0, "height": 1.5}));
     let tab_top = model_low - 0.3 + 1.5;
     let at_tab_top = |path: &Value| {
-        path["preview"].as_array().expect("strokes").iter().filter(|s| s["rapid"] == false).flat_map(|s| s["points"].as_array().cloned().unwrap_or_default()).any(|p| {
-            p[2].as_f64().is_some_and(|z| (z - tab_top).abs() < 1e-9)
-        })
+        path["preview"]
+            .as_array()
+            .expect("strokes")
+            .iter()
+            .filter(|s| s["rapid"] == false)
+            .flat_map(|s| s["points"].as_array().cloned().unwrap_or_default())
+            .any(|p| p[2].as_f64().is_some_and(|z| (z - tab_top).abs() < 1e-9))
     };
     let path = s.execute("machining.toolpath", &json!({"operation": op})).expect("toolpath");
     assert!(at_tab_top(&path), "the deep passes go over the tabs");
@@ -188,14 +200,18 @@ fn a_pocket_clears_round_a_boss_and_over_a_hole() {
     let max: Vec<f64> = serde_json::from_value(measured["project"]["model_box"]["max"].clone()).expect("max");
     let (cx, cy, top) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, max[2]);
     // A boss standing on the top face (an island), and a hole through it (not one).
-    s.execute("solid.cylinder", &json!({"diameter": 10, "height": 5, "base": [cx - 10.0, cy, top], "operation": "join", "targets": ["Block"]})).expect("boss");
-    s.execute("solid.cylinder", &json!({"diameter": 6, "height": 10, "base": [cx + 15.0, cy, min[2]], "operation": "cut", "targets": ["Block"]})).expect("hole");
+    s.execute("solid.cylinder", &json!({"diameter": 10, "height": 5, "base": [cx - 10.0, cy, top], "operation": "join", "targets": ["Block"]}))
+        .expect("boss");
+    s.execute("solid.cylinder", &json!({"diameter": 6, "height": 10, "base": [cx + 15.0, cy, min[2]], "operation": "cut", "targets": ["Block"]}))
+        .expect("hole");
     let faces = s.execute("model.faces", &json!({"body": "Block"})).expect("faces");
     let floor = faces["faces"]
         .as_array()
         .expect("rows")
         .iter()
-        .filter(|f| f["plane_normal"][2].as_f64().is_some_and(|z| (z - 1.0).abs() < 1e-6) && f["centroid"][2].as_f64().is_some_and(|z| (z - top).abs() < 1e-6))
+        .filter(|f| {
+            f["plane_normal"][2].as_f64().is_some_and(|z| (z - 1.0).abs() < 1e-6) && f["centroid"][2].as_f64().is_some_and(|z| (z - top).abs() < 1e-6)
+        })
         .find_map(|f| f["index"].as_u64())
         .expect("the block's top");
     let added = s
@@ -231,7 +247,10 @@ fn a_pocket_clears_round_a_boss_and_over_a_hole() {
     let refused = s.execute("machining.operation.edit", &json!({"operation": op, "load": 1.0})).expect_err("a pocket has no load width");
     assert!(refused.to_string().contains("only adaptive clearing"), "{refused}");
     let added = s
-        .execute("machining.operation.add", &json!({"setup": 1, "tool": 1, "kind": "adaptive", "face": {"body": "Block", "index": floor}, "load": 1.5}))
+        .execute(
+            "machining.operation.add",
+            &json!({"setup": 1, "tool": 1, "kind": "adaptive", "face": {"body": "Block", "index": floor}, "load": 1.5}),
+        )
         .expect("adaptive");
     let ops = &added["project"]["setups"][0]["operations"];
     assert_eq!(ops[1]["name"], "Adaptive 2", "numbered among the setup's operations");
@@ -253,7 +272,8 @@ fn a_pocket_clears_round_a_boss_and_over_a_hole() {
     assert!(floor_points.len() > 50);
     let off_boss = floor_points.iter().map(|p| cad_geom::det::hypot(p[0] - (cx - 10.0), p[1] - cy)).fold(f64::INFINITY, f64::min);
     assert!(off_boss >= 5.0 + r - 0.06, "the cutter stays a radius off the boss: {off_boss}");
-    let inside = floor_points.iter().all(|p| p[0] >= min[0] + r - 1e-6 && p[0] <= max[0] - r + 1e-6 && p[1] >= min[1] + r - 1e-6 && p[1] <= max[1] - r + 1e-6);
+    let inside =
+        floor_points.iter().all(|p| p[0] >= min[0] + r - 1e-6 && p[0] <= max[0] - r + 1e-6 && p[1] >= min[1] + r - 1e-6 && p[1] <= max[1] - r + 1e-6);
     assert!(inside, "the cutter's centre stays a radius inside the walls");
 
     // The posted program, pocket then adaptive, replayed against the stock: no crash, no rub,
@@ -279,6 +299,24 @@ fn a_pocket_clears_round_a_boss_and_over_a_hole() {
     let tiny = s.execute("machining.simulate", &json!({"setup": 1, "side": 0, "cells": 1, "minutes": -5})).expect("clamped, not refused");
     assert_eq!(tiny["minutes"], 0.0);
 
+    // Checked against the design: the floor round the boss is cut to it, nowhere into it.
+    let checked = s.execute("machining.simulate", &json!({"setup": 1, "cells": 200000, "check": true})).expect("checks");
+    let check = &checked["check"];
+    let classes = check["class"].as_array().expect("classes");
+    assert_eq!(classes.len() as u64, checked["heights"]["nx"].as_u64().expect("nx") * checked["heights"]["ny"].as_u64().expect("ny"));
+    assert_eq!(check["gouge_area"], 0.0, "{check}");
+    assert!(check["part_area"].as_f64().expect("area") > 0.0);
+    assert!(classes.iter().any(|c| c == 1), "some of the part is as designed");
+    assert!(whole.get("check").is_none(), "only checked when asked");
+    // The pocket taken half a millimetre below its floor gouges the part.
+    s.execute("machining.operation.edit", &json!({"operation": op, "bottom_offset": -0.5})).expect("deeper");
+    let gouged = s.execute("machining.simulate", &json!({"setup": 1, "cells": 200000, "check": true})).expect("checks");
+    let depth = gouged["check"]["gouge_depth"].as_f64().expect("depth");
+    assert!((depth - 0.5).abs() < 1e-3, "{}", gouged["check"]);
+    assert!(gouged["check"]["gouge_area"].as_f64().expect("area") > 100.0);
+    assert!(gouged["check"]["class"].as_array().expect("classes").iter().any(|c| c == 2));
+    s.execute("machining.operation.edit", &json!({"operation": op, "bottom_offset": 0.0})).expect("back");
+
     let too_wide = s.execute("machining.operation.edit", &json!({"operation": adaptive, "load": 3.0})).expect("edits");
     assert_eq!(too_wide["project"]["setups"][0]["operations"][1]["load"], 3.0);
     let refused = s.execute("machining.toolpath", &json!({"operation": adaptive})).expect_err("over half the tool");
@@ -294,9 +332,17 @@ fn holes_are_drilled_or_bored_by_their_walls() {
     let max: Vec<f64> = serde_json::from_value(measured["project"]["model_box"]["max"].clone()).expect("max");
     let (x0, y0) = (min[0], min[1]);
     for (x, d) in [(10.0, 3.0), (20.0, 3.0), (40.0, 12.0)] {
-        s.execute("solid.cylinder", &json!({"diameter": d, "height": 10, "base": [x0 + x, y0 + 20.0, min[2]], "operation": "cut", "targets": ["Block"]})).expect("hole");
+        s.execute(
+            "solid.cylinder",
+            &json!({"diameter": d, "height": 10, "base": [x0 + x, y0 + 20.0, min[2]], "operation": "cut", "targets": ["Block"]}),
+        )
+        .expect("hole");
     }
-    s.execute("solid.cylinder", &json!({"diameter": 6, "height": 3, "base": [x0 + 52.0, y0 + 8.0, max[2]], "operation": "join", "targets": ["Block"]})).expect("boss");
+    s.execute(
+        "solid.cylinder",
+        &json!({"diameter": 6, "height": 3, "base": [x0 + 52.0, y0 + 8.0, max[2]], "operation": "join", "targets": ["Block"]}),
+    )
+    .expect("boss");
     let faces = s.execute("model.faces", &json!({"body": "Block"})).expect("faces");
     let walls: Vec<(f64, f64, u64)> = faces["faces"]
         .as_array()
@@ -324,7 +370,10 @@ fn holes_are_drilled_or_bored_by_their_walls() {
         .filter(|m| m["kind"] != "rapid")
         .filter_map(|m| serde_json::from_value(m["to"].clone()).ok())
         .collect();
-    assert!(cuts.iter().all(|p| ((p[0] - x0 - 10.0).abs() < 1e-6 || (p[0] - x0 - 20.0).abs() < 1e-6) && (p[1] - y0 - 20.0).abs() < 1e-6), "straight down the centres");
+    assert!(
+        cuts.iter().all(|p| ((p[0] - x0 - 10.0).abs() < 1e-6 || (p[0] - x0 - 20.0).abs() < 1e-6) && (p[1] - y0 - 20.0).abs() < 1e-6),
+        "straight down the centres"
+    );
     let lowest = cuts.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
     assert!((lowest - (min[2] - 0.5)).abs() < 1e-6, "through by 0.5 mm: {lowest}");
     assert!(s.execute("machining.operation.edit", &json!({"operation": op, "stock_to_leave": 1})).is_err(), "no stock to leave in a hole");
@@ -342,7 +391,9 @@ fn holes_are_drilled_or_bored_by_their_walls() {
         .filter_map(|m| Some(cad_geom::det::hypot(m["to"][0].as_f64()? - m["centre"][0].as_f64()?, m["to"][1].as_f64()? - m["centre"][1].as_f64()?)))
         .fold(0.0_f64, f64::max);
     assert!((widest - (6.0 - 3.0)).abs() < 1e-6, "the wall ring: {widest}");
-    let e = s.execute("machining.operation.edit", &json!({"operation": op, "tool": 6})).and_then(|_| s.execute("machining.toolpath", &json!({"operation": op})));
+    let e = s
+        .execute("machining.operation.edit", &json!({"operation": op, "tool": 6}))
+        .and_then(|_| s.execute("machining.toolpath", &json!({"operation": op})));
     assert!(e.is_err_and(|e| e.to_string().contains("can't bore")));
 
     // A boss's round side is no hole.

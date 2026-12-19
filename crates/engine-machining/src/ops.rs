@@ -336,7 +336,9 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         let face = match a.face {
             Some(f) => f,
-            None if what == OpKind::Pocket => geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the pocket's flat floor first, then add the pocket"))?,
+            None if what == OpKind::Pocket => {
+                geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the pocket's flat floor first, then add the pocket"))?
+            }
             None if what == OpKind::Adaptive => {
                 geometry::selected_face(s).ok_or_else(|| bad(CMD, "select the flat floor to clear first, then add the adaptive clearing"))?
             }

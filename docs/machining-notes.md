@@ -107,6 +107,13 @@ A 2.5D CAM workspace for a 6040 router on GRBL 1.1f. These are short working not
   - The viewport draws the stock as cut (body colour, cut surfaces tinted, columns drawn farthest first), the cutter, and a red cross at each problem. The card shows time, the operation, the volume removed and up to five warnings.
   - The test posts a contour, pocket, adaptive, bore and drill together and simulates them: no crashes or rubs, every floor at its height.
   - The Machining and Tool Library cards scroll their rows when they would run past the window's bottom edge (`machining::scrolling`). The kit card only scrolls once it is taller than the whole window, but these cards open lower down, so their last rows used to fall off the screen.
+- **Design check** (after bite 9): `machining.simulate` with `check: true` compares the stock as it stands with the design. The card always asks for it.
+  - The design's top is read with exact rays straight down (`view.pick`, from just above everything), one per drawn column, at the centre of the middle stock column it covers. The rays are cast once per design revision, setup and drawing size, then kept with the simulation (about 16,000 rays for the card, under a second in a debug build).
+  - Stock cut more than 0.05 mm below the design is a gouge, drawn red; stock standing more than 0.05 mm above it is "left", drawn amber. Where a ray meets no body there is no part, and nothing is judged.
+  - A column is judged with its neighbours (one stock column each way): a gouge needs all of them below the design, left needs all of them above. So a wall that falls between columns, or an arc cut as chords, is not reported. Left also needs the drawn column (the lowest of those it covers) above the design, so a column straddling a wall isn't painted amber at the wall's foot.
+  - The card shows the gouged area and deepest gouge, and the area and thickest stock left. Left stock is normal mid-job and where you meant it (tabs, a face you haven't machined yet); gouges never are.
+  - Only shown bodies count, as `view.pick` sees them; a hidden body is not part of the check.
+  - Drawing fix found here: the viewport uses a perspective camera, and drawing columns row by row from the far corner let a tall wall cover floor in front of it. Columns are now drawn by their distance from the eye (in columns, X plus Y), which never draws one over a column it hides.
 - **Sidecar format 3** adds `operations` per setup. Setups and operations share one id sequence. Format 2 files load with no operations.
 
 ## Bites

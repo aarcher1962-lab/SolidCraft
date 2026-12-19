@@ -52,11 +52,7 @@ pub fn default_file(design: &Path, setup: &str) -> Option<PathBuf> {
     if stem.is_empty() {
         return None;
     }
-    let name: String = setup
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .take(60)
-        .collect();
+    let name: String = setup.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).take(60).collect();
     let name = name.trim_matches('-');
     let file = if name.is_empty() { format!("{stem}.nc") } else { format!("{stem}-{name}.nc") };
     Some(design.with_file_name(file))
@@ -113,8 +109,8 @@ pub(crate) fn program(s: &mut Session, cmd: &str, setup: u32) -> Result<Posted> 
     let design = s.path.as_deref().and_then(|d| Path::new(d).file_stem()).and_then(|n| n.to_str()).unwrap_or("unsaved design").to_string();
     let title = format!("{design}, {}", setup.name);
     let notes = zero_notes(&setup.origin, origin);
-    let program = post::grbl(&PostInput { title: &title, zero_notes: &notes, origin, safe_z, operations: &operations })
-        .map_err(|e| bad(cmd, e.to_string()))?;
+    let program =
+        post::grbl(&PostInput { title: &title, zero_notes: &notes, origin, safe_z, operations: &operations }).map_err(|e| bad(cmd, e.to_string()))?;
     Ok(Posted { setup, stock, paths, program })
 }
 

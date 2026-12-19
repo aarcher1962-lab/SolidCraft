@@ -24,7 +24,9 @@ pub fn selected_face(s: &mut Session) -> Option<FaceRef> {
         Sel::Face { body, index, .. } => Some((body.clone(), *index)),
         _ => None,
     })?;
-    let name = face_row(s, "machining.operation.add", &FaceRef { body: body.clone(), index, name: None }).ok().and_then(|row| row.get("name").and_then(Value::as_str).map(str::to_string));
+    let name = face_row(s, "machining.operation.add", &FaceRef { body: body.clone(), index, name: None })
+        .ok()
+        .and_then(|row| row.get("name").and_then(Value::as_str).map(str::to_string));
     Some(FaceRef { body, index, name })
 }
 
@@ -103,7 +105,10 @@ fn face_row(s: &mut Session, cmd: &str, face: &FaceRef) -> Result<Value> {
     let rows = listed.get("faces").and_then(Value::as_array).cloned().unwrap_or_default();
     let by_name = face.name.as_deref().and_then(|n| rows.iter().find(|r| r.get("name").and_then(Value::as_str) == Some(n)));
     let by_index = || rows.iter().find(|r| r.get("index").and_then(Value::as_u64) == u64::try_from(face.index).ok());
-    by_name.or_else(by_index).cloned().ok_or_else(|| bad(cmd, format!("the face this operation follows is gone from \"{}\": pick it again", face.body)))
+    by_name
+        .or_else(by_index)
+        .cloned()
+        .ok_or_else(|| bad(cmd, format!("the face this operation follows is gone from \"{}\": pick it again", face.body)))
 }
 
 /// The outer outline of `face`, which must be flat and square to Z (the router's axis).
@@ -190,7 +195,8 @@ fn loop_profile(body: &solidcraft_kernel::Body, query: &solidcraft_kernel::query
     };
     for &(edge, forward) in edges {
         let e = usize::try_from(edge).map_err(|_| bad(cmd, "an edge number is out of range"))?;
-        let mut pts: Vec<Vec3> = query.edge_points(e, SAG).ok_or_else(|| bad(cmd, "an edge of the face could not be read"))?.into_iter().map(|(_, p)| p).collect();
+        let mut pts: Vec<Vec3> =
+            query.edge_points(e, SAG).ok_or_else(|| bad(cmd, "an edge of the face could not be read"))?.into_iter().map(|(_, p)| p).collect();
         if !forward {
             pts.reverse();
         }

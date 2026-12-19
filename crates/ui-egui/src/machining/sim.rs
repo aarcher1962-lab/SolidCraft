@@ -2,7 +2,9 @@
 //!
 //! `machining.simulate` replays the setup's posted program against its stock. The card asks it
 //! for a moment of the job (the slider, or Play moving through it) and keeps the answer: the
-//! stock's height map, where the cutter is, and any crash or rub it found.
+//! stock's height map, where the cutter is, and any crash or rub it found. It also checks the
+//! stock against the design: columns cut into the part are drawn red, stock still standing above
+//! the part amber.
 
 use egui::{Color32, Pos2, Shape};
 use serde_json::{Value, json};
@@ -35,7 +37,23 @@ pub(super) struct SimView {
     map: Map,
     top: f64,
     bottom: f64,
+    check: Option<CheckView>,
 }
+
+/// The stock compared with the design: a class per height-map column (0 no part, 1 as designed,
+/// 2 gouged, 3 stock left) and the totals.
+struct CheckView {
+    class: Vec<u8>,
+    gouge_area: f64,
+    gouge_depth: f64,
+    left_area: f64,
+    left_depth: f64,
+}
+
+/// A column cut into the part.
+const GOUGE: u8 = 2;
+/// A column with stock left above the part.
+const LEFT: u8 = 3;
 
 /// The stock's height map: `ny` rows of `nx` columns from (`x0`, `y0`), `cell` mm square.
 struct Map {
@@ -67,6 +85,10 @@ pub(super) struct SimTexts {
     summary: String,
     no_problems: String,
     more: String,
+    gouged: String,
+    no_gouges: String,
+    left: String,
+    as_designed: String,
 }
 
 impl SimTexts {
@@ -83,6 +105,10 @@ impl SimTexts {
                 .to_string(),
             no_problems: tr!(app, "ui.machining.no_problems").to_string(),
             more: tr!(app, "ui.machining.more_warnings", count = "{count}").to_string(),
+            gouged: tr!(app, "ui.machining.check_gouged", area = "{area}", depth = "{depth}").to_string(),
+            no_gouges: tr!(app, "ui.machining.check_no_gouges").to_string(),
+            left: tr!(app, "ui.machining.check_left", area = "{area}", depth = "{depth}").to_string(),
+            as_designed: tr!(app, "ui.machining.check_as_designed").to_string(),
         }
     }
 }
@@ -115,7 +141,7 @@ pub(super) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
 /// Runs `machining.simulate` for `setup` up to `minutes` and keeps the answer; a refusal is
 /// shown in the card and ends the simulation.
 pub(super) fn run(app: &mut SolveApp, setup: u32, minutes: Option<f64>) {
-    let mut params = json!({"setup": setup, "cells": CELLS, "side": SIDE});
+    let mut params = json!({"setup": setup, "cells": CELLS, "side": SIDE, "check": true});
     if let (Some(m), Some(map)) = (minutes, params.as_object_mut()) {
         map.insert("minutes".into(), json!(m));
     }
@@ -165,6 +191,22 @@ fn read(setup: u32, design: (u64, u64), playing: bool, r: &Value) -> Option<SimV
         map: Map { x0: num(&h["x0"])?, y0: num(&h["y0"])?, cell: num(&h["cell"])?, nx, ny, z },
         top: num(&r["stock_top"])?,
         bottom: num(&r["stock_bottom"])?,
+        check: read_check(&r["check"], nx * ny),
+    })
+}
+
+/// The design check in a reply, if it has one that fits the height map (`columns` long).
+fn read_check(c: &Value, columns: usize) -> Option<CheckView> {
+    let class: Vec<u8> = c["class"].as_array()?.iter().map(|v| v.as_u64().and_then(|k| u8::try_from(k).ok()).unwrap_or(0)).collect();
+    if class.len() != columns {
+        return None;
+    }
+    Some(CheckView {
+        class,
+        gouge_area: c["gouge_area"].as_f64().unwrap_or(0.0),
+        gouge_depth: c["gouge_depth"].as_f64().unwrap_or(0.0),
+        left_area: c["left_area"].as_f64().unwrap_or(0.0),
+        left_depth: c["left_depth"].as_f64().unwrap_or(0.0),
     })
 }
 
@@ -221,6 +263,19 @@ pub(super) fn fields(ui: &mut egui::Ui, text: &SimTexts, setup: u32, sim: Option
         let more = text.more.replace("{count}", &(sim.warning_count - LISTED).to_string());
         ui_kit::text(ui, &more, ui_kit::Text::Error("machining_sim_more"));
     }
+    if let Some(check) = &sim.check {
+        let fill = |words: &str, area: f64, depth: f64| words.replace("{area}", &format!("{area:.0}")).replace("{depth}", &format!("{depth:.2}"));
+        if check.gouge_area > 0.0 {
+            ui_kit::text(ui, &fill(&text.gouged, check.gouge_area, check.gouge_depth), ui_kit::Text::Error("machining_check_gouged"));
+        } else {
+            ui_kit::text(ui, &text.no_gouges, ui_kit::Text::Note("machining_check_no_gouges"));
+        }
+        if check.left_area > 0.0 {
+            ui_kit::text(ui, &fill(&text.left, check.left_area, check.left_depth), ui_kit::Text::Note("machining_check_left"));
+        } else if check.gouge_area == 0.0 {
+            ui_kit::text(ui, &text.as_designed, ui_kit::Text::Note("machining_check_as_designed"));
+        }
+    }
 }
 
 /// Carries out the section's actions.
@@ -256,6 +311,9 @@ pub(super) fn paint(sim: &SimView, painter: &egui::Painter, proj: &crate::viewpo
     };
     let stock = t.body;
     let cut = mix(t.body, t.preview_cut, 0.45);
+    let gouge = mix(t.body, t.error, 0.85);
+    let left = mix(t.body, t.warning, 0.7);
+    let class = |i: usize, j: usize| sim.check.as_ref().and_then(|c| c.class.get(j * m.nx + i).copied()).unwrap_or(0);
     let uncut = (sim.top - 1e-3) as f32;
     let height = |i: usize, j: usize| m.z.get(j * m.nx + i).copied().filter(|z| z.is_finite()).map_or(sim.bottom, f64::from);
     let mut mesh = egui::Mesh::default();
@@ -274,34 +332,52 @@ pub(super) fn paint(sim: &SimView, painter: &egui::Painter, proj: &crate::viewpo
         mesh.add_triangle(base, base + 1, base + 2);
         mesh.add_triangle(base, base + 2, base + 3);
     };
-    let columns_x: Vec<usize> = if back.x > 0.0 { (0..m.nx).collect() } else { (0..m.nx).rev().collect() };
-    let rows_y: Vec<usize> = if back.y > 0.0 { (0..m.ny).collect() } else { (0..m.ny).rev().collect() };
-    for &j in &rows_y {
-        for &i in &columns_x {
-            let h = height(i, j);
-            let (xa, ya) = (m.x0 + i as f64 * m.cell, m.y0 + j as f64 * m.cell);
-            let (xb, yb) = (xa + m.cell, ya + m.cell);
-            // The sides that face the eye, down to the neighbour (or the stock bottom).
-            let toward_x = if back.x > 0.0 { (i + 1 < m.nx).then(|| height(i + 1, j)) } else { i.checked_sub(1).map(|n| height(n, j)) };
-            let x_face = if back.x > 0.0 { xb } else { xa };
-            let below = toward_x.unwrap_or(sim.bottom);
-            if h > below + 1e-4 {
-                let n = [back.x.signum(), 0.0, 0.0];
-                // The stock's own outside stays stock-coloured; walls the cutter left are cut.
-                let colour = if toward_x.is_some() { cut } else { stock };
-                quad([[x_face, ya, below], [x_face, yb, below], [x_face, yb, h], [x_face, ya, h]], shade(colour, n));
-            }
-            let toward_y = if back.y > 0.0 { (j + 1 < m.ny).then(|| height(i, j + 1)) } else { j.checked_sub(1).map(|n| height(i, n)) };
-            let y_face = if back.y > 0.0 { yb } else { ya };
-            let below = toward_y.unwrap_or(sim.bottom);
-            if h > below + 1e-4 {
-                let n = [0.0, back.y.signum(), 0.0];
-                let colour = if toward_y.is_some() { cut } else { stock };
-                quad([[xa, y_face, below], [xb, y_face, below], [xb, y_face, h], [xa, y_face, h]], shade(colour, n));
-            }
-            let colour = if (h as f32) >= uncut { stock } else { cut };
-            quad([[xa, ya, h], [xb, ya, h], [xb, yb, h], [xa, yb, h]], shade(colour, [0.0, 0.0, 1.0]));
+    // Farthest first. A column can only hide those farther from the eye along both X and Y, so
+    // drawing by that distance (in columns, summed over X and Y) never draws one over a column
+    // in front of it. Under perspective that is from the eye's own spot; looking along a
+    // direction (orthographic), from far along it.
+    let perspective = proj.cam.fov > 0.0;
+    let eye = proj.cam.eye();
+    let (ex, ey) = ((eye.x - m.x0) / m.cell - 0.5, (eye.y - m.y0) / m.cell - 0.5);
+    let side = |b: f64| if b >= 0.0 { 1.0 } else { -1.0 };
+    let distance = |i: usize, j: usize| {
+        let (i, j) = (i as f64, j as f64);
+        if perspective { (i - ex).abs() + (j - ey).abs() } else { -(side(back.x) * i + side(back.y) * j) }
+    };
+    let mut order: Vec<(usize, usize)> = (0..m.ny).flat_map(|j| (0..m.nx).map(move |i| (i, j))).collect();
+    order.sort_by(|a, b| distance(b.0, b.1).total_cmp(&distance(a.0, a.1)));
+    // Which of a column's sides face the eye: towards +X (and +Y) or away.
+    let plus_x = |i: usize| if perspective { ex > i as f64 } else { back.x > 0.0 };
+    let plus_y = |j: usize| if perspective { ey > j as f64 } else { back.y > 0.0 };
+    for (i, j) in order {
+        let h = height(i, j);
+        let (xa, ya) = (m.x0 + i as f64 * m.cell, m.y0 + j as f64 * m.cell);
+        let (xb, yb) = (xa + m.cell, ya + m.cell);
+        // The sides that face the eye, down to the neighbour (or the stock bottom).
+        let toward_x = if plus_x(i) { (i + 1 < m.nx).then(|| height(i + 1, j)) } else { i.checked_sub(1).map(|n| height(n, j)) };
+        let x_face = if plus_x(i) { xb } else { xa };
+        let below = toward_x.unwrap_or(sim.bottom);
+        if h > below + 1e-4 {
+            let n = [if plus_x(i) { 1.0 } else { -1.0 }, 0.0, 0.0];
+            // The stock's own outside stays stock-coloured; walls the cutter left are cut.
+            let colour = if toward_x.is_some() { cut } else { stock };
+            quad([[x_face, ya, below], [x_face, yb, below], [x_face, yb, h], [x_face, ya, h]], shade(colour, n));
         }
+        let toward_y = if plus_y(j) { (j + 1 < m.ny).then(|| height(i, j + 1)) } else { j.checked_sub(1).map(|n| height(i, n)) };
+        let y_face = if plus_y(j) { yb } else { ya };
+        let below = toward_y.unwrap_or(sim.bottom);
+        if h > below + 1e-4 {
+            let n = [0.0, if plus_y(j) { 1.0 } else { -1.0 }, 0.0];
+            let colour = if toward_y.is_some() { cut } else { stock };
+            quad([[xa, y_face, below], [xb, y_face, below], [xb, y_face, h], [xa, y_face, h]], shade(colour, n));
+        }
+        let colour = match class(i, j) {
+            GOUGE => gouge,
+            LEFT => left,
+            _ if (h as f32) >= uncut => stock,
+            _ => cut,
+        };
+        quad([[xa, ya, h], [xb, ya, h], [xb, yb, h], [xa, yb, h]], shade(colour, [0.0, 0.0, 1.0]));
     }
     painter.add(Shape::mesh(mesh));
 

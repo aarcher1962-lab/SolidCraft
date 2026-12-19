@@ -76,7 +76,6 @@ impl Profile {
         }
         p
     }
-
 }
 
 /// A round hole square to Z: its centre, radius, and the heights of its top and bottom (mm).

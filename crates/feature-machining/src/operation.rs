@@ -104,7 +104,15 @@ pub struct Contour {
 
 impl Default for Contour {
     fn default() -> Self {
-        Self { face: FaceRef::default(), side: Side::Outside, direction: Direction::Climb, bottom_offset: 0.0, stock_to_leave: 0.0, clearance: 5.0, tabs: Tabs::default() }
+        Self {
+            face: FaceRef::default(),
+            side: Side::Outside,
+            direction: Direction::Climb,
+            bottom_offset: 0.0,
+            stock_to_leave: 0.0,
+            clearance: 5.0,
+            tabs: Tabs::default(),
+        }
     }
 }
 
@@ -176,7 +184,15 @@ pub struct Adaptive {
 
 impl Default for Adaptive {
     fn default() -> Self {
-        Self { face: FaceRef::default(), direction: Direction::Climb, bottom_offset: 0.0, stock_to_leave: 0.0, clearance: 5.0, load: 0.0, level_depth: 0.0 }
+        Self {
+            face: FaceRef::default(),
+            direction: Direction::Climb,
+            bottom_offset: 0.0,
+            stock_to_leave: 0.0,
+            clearance: 5.0,
+            load: 0.0,
+            level_depth: 0.0,
+        }
     }
 }
 

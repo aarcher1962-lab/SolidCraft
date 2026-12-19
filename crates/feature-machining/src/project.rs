@@ -187,9 +187,7 @@ impl Project {
         let mut op = Operation { id: 0, name: String::new(), tool, kind };
         op.validate()?;
         op.id = self.take_id()?;
-        op.name = name.map(clean_name).filter(|n| !n.is_empty()).unwrap_or_else(|| {
-            format!("{} {}", op.kind.label(), count + 1)
-        });
+        op.name = name.map(clean_name).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{} {}", op.kind.label(), count + 1));
         // `setup` was found above, and nothing between removed it.
         if let Some(s) = self.setups.iter_mut().find(|s| s.id == setup) {
             s.operations.push(op);
@@ -199,7 +197,12 @@ impl Project {
 
     /// Replaces operation `id` with `change(op)`. Nothing changes unless the result is valid.
     pub fn edit_operation(&mut self, id: u32, change: impl FnOnce(&mut Operation)) -> Result<()> {
-        let op = self.setups.iter_mut().flat_map(|s| s.operations.iter_mut()).find(|o| o.id == id).ok_or_else(|| MachiningError::Invalid(format!("no operation {id}")))?;
+        let op = self
+            .setups
+            .iter_mut()
+            .flat_map(|s| s.operations.iter_mut())
+            .find(|o| o.id == id)
+            .ok_or_else(|| MachiningError::Invalid(format!("no operation {id}")))?;
         let mut edited = op.clone();
         change(&mut edited);
         edited.id = id;
@@ -357,7 +360,10 @@ mod tests {
         let a = p.add_operation(s, None, tool.clone(), Kind::Contour(Contour::default())).expect("adds");
         let b = p.add_operation(s, Some("Cut out"), tool.clone(), Kind::Contour(Contour::default())).expect("adds");
         assert_eq!((s, a, b), (1, 2, 3));
-        assert_eq!(p.setup(s).map(|s| s.operations.iter().map(|o| o.name.clone()).collect::<Vec<_>>()), Some(vec!["Contour 1".into(), "Cut out".into()]));
+        assert_eq!(
+            p.setup(s).map(|s| s.operations.iter().map(|o| o.name.clone()).collect::<Vec<_>>()),
+            Some(vec!["Contour 1".into(), "Cut out".into()])
+        );
         assert!(p.add_operation(99, None, tool.clone(), Kind::Contour(Contour::default())).is_err());
         p.edit_operation(a, |o| {
             if let Kind::Contour(c) = &mut o.kind {

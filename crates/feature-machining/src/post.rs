@@ -16,8 +16,8 @@
 use cad_geom::det::hypot;
 
 use crate::setup::to_work;
-use crate::tools::Tool;
 use crate::toolpath::{Move, Toolpath};
+use crate::tools::Tool;
 use crate::{MachiningError, Result};
 
 /// Longest comment text written (characters), so every line fits GRBL's 80-character buffer.
@@ -291,8 +291,8 @@ mod tests {
     use super::*;
     use crate::operation::Contour;
     use crate::profile::{Profile, Vertex};
-    use crate::tools::Library;
     use crate::toolpath::contour;
+    use crate::tools::Library;
 
     fn tool(index: usize) -> Tool {
         Library::starter().tools.get(index).cloned().expect("starter tool")

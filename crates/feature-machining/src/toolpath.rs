@@ -1,9 +1,9 @@
 //! Toolpaths: the moves the cutter's tip makes, in design coordinates (mm, Z up). The post turns
 //! them into G-code in the setup's work coordinates.
 
-use cavalier_contours::polyline::{PlineSource, PlineSourceMut, Polyline, seg_arc_radius_and_center, seg_length};
 use cad_geom::det::{atan2, cos, hypot, sin};
 use cavalier_contours::polyline::PlineVertex;
+use cavalier_contours::polyline::{PlineSource, PlineSourceMut, Polyline, seg_arc_radius_and_center, seg_length};
 use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
 use serde::{Deserialize, Serialize};
 
@@ -176,15 +176,14 @@ fn tab_spans(segs: &[Seg], count: u32, span: f64) -> Result<Vec<(f64, f64)>> {
     let total: f64 = segs.iter().map(|s| s.length).sum();
     let n = f64::from(count);
     if !(span * n < total * 0.8) {
-        return Err(MachiningError::Invalid(format!(
-            "{count} tabs of this width don't fit round a {total:.1} mm path: use fewer or narrower tabs"
-        )));
+        return Err(MachiningError::Invalid(format!("{count} tabs of this width don't fit round a {total:.1} mm path: use fewer or narrower tabs")));
     }
-    Ok((0..count).map(|i| {
-        let centre = total * (f64::from(i) + 0.5) / n;
-        (centre - span / 2.0, centre + span / 2.0)
-    })
-    .collect())
+    Ok((0..count)
+        .map(|i| {
+            let centre = total * (f64::from(i) + 0.5) / n;
+            (centre - span / 2.0, centre + span / 2.0)
+        })
+        .collect())
 }
 
 /// One pass round the path at `z`, lifting to `tab_top` over each span in `tabs`.
@@ -610,7 +609,9 @@ pub fn preview(path: &Toolpath, sag: f64) -> Vec<(bool, Vec<[f64; 3]>)> {
         let mut points = Vec::new();
         match (m, at) {
             // A helix descends evenly as it turns.
-            (Move::Arc { to, centre, anticlockwise, .. }, Some(from)) => points.extend(crate::sim::arc_points(from, *to, *centre, *anticlockwise, sag)),
+            (Move::Arc { to, centre, anticlockwise, .. }, Some(from)) => {
+                points.extend(crate::sim::arc_points(from, *to, *centre, *anticlockwise, sag))
+            }
             _ => points.push(m.to()),
         }
         match out.last_mut() {
@@ -659,13 +660,15 @@ mod tests {
     /// The signed area of the deepest pass's corner points: negative when it runs clockwise.
     fn deepest_area(path: &Toolpath) -> f64 {
         let low = path.moves.iter().map(|m| m.to()[2]).fold(f64::INFINITY, f64::min);
-        let pts: Vec<[f64; 3]> = path.moves.iter().filter(|m| !matches!(m, Move::Rapid { .. }) && (m.to()[2] - low).abs() < 1e-9).map(Move::to).collect();
+        let pts: Vec<[f64; 3]> =
+            path.moves.iter().filter(|m| !matches!(m, Move::Rapid { .. }) && (m.to()[2] - low).abs() < 1e-9).map(Move::to).collect();
         let n = pts.len();
-        (0..n).map(|i| {
-            let (a, b) = (pts[i], pts[(i + 1) % n]);
-            a[0] * b[1] - b[0] * a[1]
-        })
-        .sum::<f64>()
+        (0..n)
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f64>()
             / 2.0
     }
 
@@ -690,7 +693,10 @@ mod tests {
         assert_eq!(passes_below, 2, "passes at 0.71 and -0.3 go under the tab top 1.2");
         // Each tab adds a step up and a step down per deep pass.
         let steps = |p: &Toolpath| {
-            p.moves.windows(2).filter(|w| matches!(w[1], Move::Line { to, .. } if to[0] == w[0].to()[0] && to[1] == w[0].to()[1] && to[2] != w[0].to()[2])).count()
+            p.moves
+                .windows(2)
+                .filter(|w| matches!(w[1], Move::Line { to, .. } if to[0] == w[0].to()[0] && to[1] == w[0].to()[1] && to[2] != w[0].to()[2]))
+                .count()
         };
         assert_eq!(steps(&path) - steps(&plain), 4 * 2 * passes_below);
         // The cut never goes below the bottom, and the same XY ground is covered.
@@ -806,7 +812,14 @@ mod tests {
         assert!(closest >= r - 0.011, "the cutter's centre stays a radius off the island (chords sag 0.01 mm): {closest}");
         // Climb: the last (wall) ring of the deepest pass runs anticlockwise.
         let low = path.moves.iter().map(|m| m.to()[2]).fold(f64::INFINITY, f64::min);
-        let wall: Vec<[f64; 3]> = path.moves.iter().rev().skip(1).take_while(|m| !matches!(m, Move::Rapid { .. }) && (m.to()[2] - low).abs() < 1e-9).map(Move::to).collect();
+        let wall: Vec<[f64; 3]> = path
+            .moves
+            .iter()
+            .rev()
+            .skip(1)
+            .take_while(|m| !matches!(m, Move::Rapid { .. }) && (m.to()[2] - low).abs() < 1e-9)
+            .map(Move::to)
+            .collect();
         let n = wall.len();
         let area: f64 = (0..n).map(|i| wall[i][0] * wall[(i + 1) % n][1] - wall[(i + 1) % n][0] * wall[i][1]).sum::<f64>() / 2.0;
         assert!(area < 0.0, "reversed list: the wall ring runs anticlockwise");
@@ -881,7 +894,11 @@ mod tests {
         assert!(zs.windows(2).all(|w| w[0] - w[1] <= t.cutting.stepdown / 2.0 + 1e-9));
         // The preview's helix descends along the way.
         let strokes = preview(&path, 0.05);
-        assert!(strokes.iter().any(|(rapid, pts)| !rapid && pts.windows(2).any(|w| w[1][2] < w[0][2] && w[1][2] > 0.0 && (w[0][0] - w[1][0]).abs() > 1e-6)));
+        assert!(
+            strokes
+                .iter()
+                .any(|(rapid, pts)| !rapid && pts.windows(2).any(|w| w[1][2] < w[0][2] && w[1][2] > 0.0 && (w[0][0] - w[1][0]).abs() > 1e-6))
+        );
 
         // A 20 mm hole: rings from the middle out, the outermost at 10 - r, the middle reached.
         let wide = Hole { radius: 10.0, ..small };

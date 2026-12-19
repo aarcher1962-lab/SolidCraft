@@ -670,9 +670,7 @@ impl Coarse {
                 *s = false;
             }
         }
-        let clear = (0..g.len())
-            .map(|kc| f.cell(g.centre(kc)).and_then(|k| pl.clear_sq.get(k)).map_or(0.0, |d| d.sqrt() * f.h))
-            .collect();
+        let clear = (0..g.len()).map(|kc| f.cell(g.centre(kc)).and_then(|k| pl.clear_sq.get(k)).map_or(0.0, |d| d.sqrt() * f.h)).collect();
         Coarse { g, c, stands, clear }
     }
 
@@ -888,11 +886,7 @@ fn plan(plines: Vec<Polyline<f64>>, r: f64, leave: f64, load: f64, direction: Di
                 entered = true;
                 pl.clear_disc(centre, radius + r);
                 let start = [centre[0] + radius, centre[1]];
-                if radius > 0.0 {
-                    (start, [0.0, pl.side], std::f64::consts::FRAC_PI_2)
-                } else {
-                    (start, [1.0, 0.0], std::f64::consts::PI)
-                }
+                if radius > 0.0 { (start, [0.0, pl.side], std::f64::consts::FRAC_PI_2) } else { (start, [1.0, 0.0], std::f64::consts::PI) }
             } else {
                 break;
             }
@@ -977,7 +971,8 @@ fn cut_rings(pl: &mut Planner, mut rings: Vec<Polyline<f64>>, at: &mut Option<[f
             .fold((0, 0, f64::INFINITY), |best, c| if c.2 < best.2 { c } else { best });
         let ring = rings.swap_remove(pick);
         let v: Vec<_> = ring.iter_vertexes().collect();
-        let segs: Vec<Seg> = (0..v.len()).filter_map(|i| Some(Seg::new(*v.get((start + i) % v.len())?, *v.get((start + i + 1) % v.len())?))).collect();
+        let segs: Vec<Seg> =
+            (0..v.len()).filter_map(|i| Some(Seg::new(*v.get((start + i) % v.len())?, *v.get((start + i + 1) % v.len())?))).collect();
         let Some(first) = segs.first().map(|s| s.from) else { continue };
         let mut widest: f64 = 0.0;
         let mut prev = first;
@@ -1035,10 +1030,7 @@ pub fn adaptive(outer: &Profile, islands: &[Profile], a: &Adaptive, tool: &Tool,
     let (bottom, _) = cut_depths(outer.z + a.bottom_offset, tool, stock_top)?;
     let level = if a.level_depth == 0.0 { (2.0 * d).min(tool.flute_length) } else { a.level_depth };
     if level > tool.flute_length + 1e-9 {
-        return Err(MachiningError::Invalid(format!(
-            "the level depth ({level:.2} mm) is more than the tool's {:.2} mm flutes",
-            tool.flute_length
-        )));
+        return Err(MachiningError::Invalid(format!("the level depth ({level:.2} mm) is more than the tool's {:.2} mm flutes", tool.flute_length)));
     }
     let depths = pass_depths(stock_top, bottom, level)?;
 
@@ -1147,8 +1139,8 @@ pub fn adaptive(outer: &Profile, islands: &[Profile], a: &Adaptive, tool: &Tool,
 mod tests {
     use super::*;
     use crate::profile::Vertex;
-    use crate::tools::Library;
     use crate::toolpath::preview;
+    use crate::tools::Library;
 
     fn tool() -> Tool {
         // The starter kit's 3.175 mm flat end mill: 12 mm flutes, 1 mm stepdown.
@@ -1248,7 +1240,9 @@ mod tests {
                 let mut pts = vec![[from[0], from[1]]];
                 if let Move::Arc { .. } = m {
                     let one = Toolpath { moves: vec![Move::Rapid { to: from }, *m], ..Toolpath::default() };
-                    pts.extend(preview(&one, 0.002).into_iter().filter(|(rapid, _)| !rapid).flat_map(|(_, run)| run.into_iter().map(|p| [p[0], p[1]])));
+                    pts.extend(
+                        preview(&one, 0.002).into_iter().filter(|(rapid, _)| !rapid).flat_map(|(_, run)| run.into_iter().map(|p| [p[0], p[1]])),
+                    );
                 } else {
                     pts.push([to[0], to[1]]);
                 }
@@ -1258,7 +1252,8 @@ mod tests {
                     let n = (len / 0.5).ceil().max(1.0) as usize;
                     for k in 0..n {
                         let a = [w[0][0] + (w[1][0] - w[0][0]) * k as f64 / n as f64, w[0][1] + (w[1][1] - w[0][1]) * k as f64 / n as f64];
-                        let b = [w[0][0] + (w[1][0] - w[0][0]) * (k + 1) as f64 / n as f64, w[0][1] + (w[1][1] - w[0][1]) * (k + 1) as f64 / n as f64];
+                        let b =
+                            [w[0][0] + (w[1][0] - w[0][0]) * (k + 1) as f64 / n as f64, w[0][1] + (w[1][1] - w[0][1]) * (k + 1) as f64 / n as f64];
                         let (area, deepest) = cut(&mut height, a, b, to[2].max(floor));
                         let piece = len / n as f64;
                         if flat && matches!(m, Move::Line { .. }) && piece > 0.05 {

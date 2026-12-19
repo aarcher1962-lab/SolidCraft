@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use solidcraft_engine::params::bad;
 use solidcraft_engine::{Result, Session};
-use solidcraft_feature_machining::sim::{self, Simulation, WarningKind};
+use solidcraft_feature_machining::sim::{self, Check, Simulation, WarningKind};
 
 use crate::post::{Posted, program};
 use crate::reply;
@@ -20,6 +20,8 @@ use crate::reply;
 const DEFAULT_SIDE: usize = 160;
 /// The most columns along the drawing's longer side.
 const MAX_SIDE: usize = 1000;
+/// The most rays `view.pick` takes a call.
+const RAYS_PER_CALL: usize = 1024;
 
 /// `machining.simulate`'s parameters.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -35,6 +37,26 @@ pub struct SimulateParams {
     /// Columns along the longer side of the returned drawing; missing: 160.
     #[serde(default)]
     pub side: Option<usize>,
+    /// Compare the stock with the design: gouges and stock left above it.
+    #[serde(default)]
+    pub check: bool,
+}
+
+/// The stock compared with the design, on the grid of `heights`.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct CheckReport {
+    /// One per `heights` column, row by row: 0 no part there, 1 as designed, 2 gouged (cut below
+    /// the design), 3 stock left above the design.
+    pub class: Vec<u8>,
+    /// The part's area seen from above, and how much of it is gouged or has stock left (mm²).
+    pub part_area: f64,
+    pub gouge_area: f64,
+    pub left_area: f64,
+    /// The deepest gouge and the thickest stock left (mm).
+    pub gouge_depth: f64,
+    pub left_depth: f64,
+    /// Differences up to this are not counted (mm).
+    pub tolerance: f64,
 }
 
 /// A problem the program would have on the machine.
@@ -92,6 +114,9 @@ pub struct SimulateReport {
     /// The column size simulated at (mm).
     pub detail: f64,
     pub heights: Heights,
+    /// The design check, when asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckReport>,
 }
 
 /// The kept simulation: whose it is, what it was made from, and the replay.
@@ -100,6 +125,8 @@ struct Kept {
     names: Vec<String>,
     stock: solidcraft_feature_machining::Bounds,
     sim: Simulation,
+    /// The design's top at the check points of a drawing this many columns on its longer side.
+    design: Option<(usize, Vec<Option<f64>>)>,
 }
 
 fn kept() -> &'static Mutex<Option<Kept>> {
@@ -130,18 +157,44 @@ pub(crate) fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
         let tools: Vec<&solidcraft_feature_machining::Tool> = setup.operations.iter().map(|o| &o.tool).collect();
         let sim = Simulation::new(&stock, &tools, &program.moves, cells).map_err(|e| bad(CMD, e.to_string()))?;
         let names = setup.operations.iter().map(|o| o.name.clone()).collect();
-        *guard = Some(Kept { key, names, stock, sim });
+        *guard = Some(Kept { key, names, stock, sim, design: None });
     }
     let Some(k) = guard.as_mut() else {
         return Err(bad(CMD, "the simulation could not be kept"));
     };
     k.sim.run_to(wanted);
-    let report = report(params.setup, k, side);
+    if params.check && k.design.as_ref().is_none_or(|(s, _)| *s != side) {
+        let points = k.sim.check_points(side);
+        k.design = Some((side, design_tops(s, CMD, &k.stock, &points)?));
+    }
+    let check = match (&k.design, params.check) {
+        (Some((_, tops)), true) => Some(k.sim.check(side, tops).map_err(|e| bad(CMD, e.to_string()))?),
+        _ => None,
+    };
+    let report = report(params.setup, k, side, check);
     drop(guard);
     reply(CMD, report)
 }
 
-fn report(setup: u32, k: &Kept, side: usize) -> SimulateReport {
+/// The design's top at each point (design X, Y): where a ray straight down from above
+/// everything first meets a shown body, decided on exact geometry; `None` where it meets none.
+fn design_tops(s: &mut Session, cmd: &str, stock: &solidcraft_feature_machining::Bounds, points: &[[f64; 2]]) -> Result<Vec<Option<f64>>> {
+    let above = crate::model_bounds(s).map_or(stock.max[2], |m| m.max[2].max(stock.max[2])) + 1.0;
+    let mut tops = Vec::with_capacity(points.len());
+    for batch in points.chunks(RAYS_PER_CALL) {
+        let rays: Vec<Value> = batch.iter().map(|[x, y]| serde_json::json!({"origin": [x, y, above], "dir": [0.0, 0.0, -1.0]})).collect();
+        let picked =
+            s.execute("view.pick", &serde_json::json!({"rays": rays})).map_err(|e| bad(cmd, format!("the design could not be read: {e}")))?;
+        let hits = picked.get("hits").and_then(Value::as_array).ok_or_else(|| bad(cmd, "the design could not be read"))?;
+        if hits.len() != batch.len() {
+            return Err(bad(cmd, "the design could not be read"));
+        }
+        tops.extend(hits.iter().map(|h| h.get("point").and_then(|p| p.get(2)).and_then(Value::as_f64).filter(|z| z.is_finite())));
+    }
+    Ok(tops)
+}
+
+fn report(setup: u32, k: &Kept, side: usize, check: Option<sim::DesignCheck>) -> SimulateReport {
     let name = |i: usize| k.names.get(i).cloned().unwrap_or_default();
     let (position, op) = k.sim.position();
     let (warnings, warning_count) = k.sim.warnings();
@@ -184,5 +237,23 @@ fn report(setup: u32, k: &Kept, side: usize) -> SimulateReport {
             ny: map.ny,
             z: map.z.iter().map(|z| (f64::from(*z) * 1000.0).round() / 1000.0).collect(),
         },
+        check: check.map(|c| CheckReport {
+            class: c
+                .class
+                .iter()
+                .map(|k| match k {
+                    Check::Outside => 0,
+                    Check::Ok => 1,
+                    Check::Gouge => 2,
+                    Check::Left => 3,
+                })
+                .collect(),
+            part_area: c.part_area,
+            gouge_area: c.gouge_area,
+            left_area: c.left_area,
+            gouge_depth: c.gouge_depth,
+            left_depth: c.left_depth,
+            tolerance: c.tolerance,
+        }),
     }
 }

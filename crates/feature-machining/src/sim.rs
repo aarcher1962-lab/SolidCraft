@@ -15,8 +15,8 @@ use cad_geom::det::{acos, atan2, cos, hypot, sin, sqrt, tan};
 use serde::Serialize;
 
 use crate::setup::Bounds;
-use crate::tools::{Shape, Tool};
 use crate::toolpath::{Move, RAPID_RATE};
+use crate::tools::{Shape, Tool};
 use crate::{MachiningError, Result};
 
 /// The most columns a simulation keeps (memory: 4 bytes each).
@@ -67,7 +67,10 @@ enum End {
     Flat,
     Ball,
     /// A cone rising `rise` mm per mm of radius beyond a flat of radius `flat`.
-    Cone { flat: f64, rise: f64 },
+    Cone {
+        flat: f64,
+        rise: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -131,6 +134,41 @@ pub struct HeightMap {
     pub z: Vec<f32>,
 }
 
+/// How far (mm) the stock may lie off the design before the design check reports it.
+pub const CHECK_TOLERANCE: f64 = 0.05;
+
+/// What the design check found at one shown column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    /// No part here: nothing to compare.
+    Outside,
+    /// The stock matches the design.
+    Ok,
+    /// Cut below the design: the cutter went into the part.
+    Gouge,
+    /// Stock stands above the design: still to cut (or left on purpose, like a tab).
+    Left,
+}
+
+/// The stock compared with the design, on the grid of [`Simulation::heights`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DesignCheck {
+    pub nx: usize,
+    pub ny: usize,
+    /// Row by row, one per shown column.
+    pub class: Vec<Check>,
+    /// The part's area seen from above, and how much of it is gouged or has stock left (mm²).
+    pub part_area: f64,
+    pub gouge_area: f64,
+    pub left_area: f64,
+    /// The deepest gouge, and the thickest stock left (mm).
+    pub gouge_depth: f64,
+    pub left_depth: f64,
+    /// Differences up to this (mm) are not reported.
+    pub tolerance: f64,
+}
+
 /// A program being replayed against its stock.
 #[derive(Debug, Clone)]
 pub struct Simulation {
@@ -141,6 +179,8 @@ pub struct Simulation {
     ny: usize,
     top: Vec<f32>,
     bottom: f64,
+    /// The stock's top before any cut.
+    ceiling: f64,
     cutters: Vec<Cutter>,
     segments: Vec<Segment>,
     /// Minutes into the program at the start of each segment.
@@ -234,6 +274,7 @@ impl Simulation {
             ny,
             top: vec![stock.max[2] as f32; nx * ny],
             bottom: stock.min[2],
+            ceiling: stock.max[2],
             cutters,
             segments,
             starts,
@@ -359,7 +400,8 @@ impl Simulation {
 
     fn warn(&mut self, w: Warning) {
         // One report for a run of the same mistake in the same operation.
-        let repeat = self.warnings.last().is_some_and(|last| last.kind == w.kind && last.operation == w.operation && (w.minutes - last.minutes) < 0.05);
+        let repeat =
+            self.warnings.last().is_some_and(|last| last.kind == w.kind && last.operation == w.operation && (w.minutes - last.minutes) < 0.05);
         if repeat {
             return;
         }
@@ -430,9 +472,7 @@ impl Simulation {
     /// The stock as it stands, at most `max_side` columns along its longer side: each shown
     /// column is the lowest of those it covers, so no cut is hidden.
     pub fn heights(&self, max_side: usize) -> HeightMap {
-        let max_side = max_side.max(2);
-        let step = self.nx.max(self.ny).div_ceil(max_side).max(1);
-        let (nx, ny) = (self.nx.div_ceil(step), self.ny.div_ceil(step));
+        let (step, nx, ny) = self.blocks(max_side);
         let mut z = vec![f32::INFINITY; nx * ny];
         for j in 0..self.ny {
             for i in 0..self.nx {
@@ -442,6 +482,92 @@ impl Simulation {
             }
         }
         HeightMap { x0: self.x0, y0: self.y0, cell: self.cell * step as f64, nx, ny, z }
+    }
+
+    /// Stock columns per shown column, and the shown grid's size, for a drawing at most
+    /// `max_side` columns along its longer side.
+    fn blocks(&self, max_side: usize) -> (usize, usize, usize) {
+        let step = self.nx.max(self.ny).div_ceil(max_side.max(2)).max(1);
+        (step, self.nx.div_ceil(step), self.ny.div_ceil(step))
+    }
+
+    /// The stock column each shown column of [`Self::heights`]`(max_side)` is checked at: the
+    /// middle one of those it covers, as (column, row).
+    fn check_columns(&self, max_side: usize) -> Vec<(usize, usize)> {
+        let (step, nx, ny) = self.blocks(max_side);
+        let middle = |b: usize, n: usize| {
+            let start = b * step;
+            start + (n.min(start + step) - start) / 2
+        };
+        (0..ny).flat_map(|bj| (0..nx).map(move |bi| (middle(bi, self.nx), middle(bj, self.ny)))).collect()
+    }
+
+    /// Where to read the design's top for a check drawn like [`Self::heights`]`(max_side)`: one
+    /// point (design X, Y) per shown column, row by row, at the centre of a stock column.
+    pub fn check_points(&self, max_side: usize) -> Vec<[f64; 2]> {
+        self.check_columns(max_side)
+            .into_iter()
+            .map(|(i, j)| [self.x0 + (i as f64 + 0.5) * self.cell, self.y0 + (j as f64 + 0.5) * self.cell])
+            .collect()
+    }
+
+    /// Compares the stock as it stands with the design: `design` holds the design's top at each
+    /// of [`Self::check_points`]`(max_side)`, `None` where there is no part. Stock cut more than
+    /// [`CHECK_TOLERANCE`] below the design is a gouge; stock standing more than that above it
+    /// is left. A column is judged with its neighbours (one column each way): it is a gouge
+    /// only if they are all cut below the design there, and left only if they all stand above
+    /// it, so a wall that falls between columns (or an arc cut as chords) is not reported.
+    /// Left also needs the shown column (the lowest it covers) to stand above the design, so
+    /// one that straddles a wall, drawn at the foot, is not coloured as stock left on top.
+    pub fn check(&self, max_side: usize, design: &[Option<f64>]) -> Result<DesignCheck> {
+        let columns = self.check_columns(max_side);
+        if design.len() != columns.len() {
+            return Err(MachiningError::Invalid(format!("the design check needs {} heights, not {}", columns.len(), design.len())));
+        }
+        let (step, nx, ny) = self.blocks(max_side);
+        // The stock columns a shown column covers along one side (the last may cover fewer).
+        let span = |i: usize, n: usize| {
+            let start = (i / step) * step;
+            (n.min(start + step) - start) as f64 * self.cell
+        };
+        let shown = self.heights(max_side).z;
+        let mut out = DesignCheck { nx, ny, class: Vec::with_capacity(columns.len()), tolerance: CHECK_TOLERANCE, ..DesignCheck::default() };
+        for ((&(i, j), wanted), drawn) in columns.iter().zip(design).zip(&shown) {
+            let Some(wanted) = wanted.filter(|z| z.is_finite()) else {
+                out.class.push(Check::Outside);
+                continue;
+            };
+            // Stock can't be higher than it started, nor a part be cut below the stock.
+            let wanted = wanted.min(self.ceiling).max(self.bottom);
+            let (mut low, mut high) = (f64::from(*drawn), f64::NEG_INFINITY);
+            for dj in [-1_isize, 0, 1] {
+                for di in [-1_isize, 0, 1] {
+                    let (Some(a), Some(b)) = (i.checked_add_signed(di), j.checked_add_signed(dj)) else { continue };
+                    if a >= self.nx || b >= self.ny {
+                        continue;
+                    }
+                    if let Some(z) = self.top.get(b * self.nx + a) {
+                        low = low.min(f64::from(*z));
+                        high = high.max(f64::from(*z));
+                    }
+                }
+            }
+            let area = span(i, self.nx) * span(j, self.ny);
+            out.part_area += area;
+            let class = if wanted - high > CHECK_TOLERANCE {
+                out.gouge_area += area;
+                out.gouge_depth = out.gouge_depth.max(wanted - high);
+                Check::Gouge
+            } else if low - wanted > CHECK_TOLERANCE {
+                out.left_area += area;
+                out.left_depth = out.left_depth.max(low - wanted);
+                Check::Left
+            } else {
+                Check::Ok
+            };
+            out.class.push(class);
+        }
+        Ok(out)
     }
 
     /// The height of material left at `(x, y)` (design coordinates), if it is over the stock.
@@ -630,7 +756,17 @@ mod tests {
         assert_eq!(warnings.first().map(|w| w.kind), Some(WarningKind::RapidIntoStock));
         assert!(warnings.first().is_some_and(|w| (w.depth - 2.0).abs() < 1e-3));
         // Rapids over the stock, or down into the cut groove, are fine.
-        let sim = run(&t, &[rapid([5.0, 10.0, 15.0]), feed([5.0, 10.0, 7.0]), feed([35.0, 10.0, 7.0]), rapid([35.0, 10.0, 15.0]), rapid([20.0, 10.0, 15.0]), rapid([20.0, 10.0, 7.5])]);
+        let sim = run(
+            &t,
+            &[
+                rapid([5.0, 10.0, 15.0]),
+                feed([5.0, 10.0, 7.0]),
+                feed([35.0, 10.0, 7.0]),
+                rapid([35.0, 10.0, 15.0]),
+                rapid([20.0, 10.0, 15.0]),
+                rapid([20.0, 10.0, 7.5]),
+            ],
+        );
         assert_eq!(sim.warnings().1, 0, "{:?}", sim.warnings().0);
     }
 
@@ -708,6 +844,56 @@ mod tests {
         assert!((f64::from(low) - 4.0).abs() < 1e-4, "{low}");
     }
 
+    /// The design's top at each check point, from `top(x, y)`.
+    fn design(sim: &Simulation, side: usize, top: impl Fn(f64, f64) -> Option<f64>) -> Vec<Option<f64>> {
+        sim.check_points(side).into_iter().map(|[x, y]| top(x, y)).collect()
+    }
+
+    #[test]
+    fn a_groove_cut_just_as_designed_checks_clean() {
+        let t = tool(Shape::FlatEndMill, 2.0, 20.0);
+        let sim = run(&t, &groove(5.0));
+        // The design is the groove itself: its walls fall between columns, which must not count.
+        let slot = |x: f64, y: f64| Some(if distance_to_segment([x, y], [5.0, 10.0], [35.0, 10.0]) <= 1.0 { 5.0 } else { 10.0 });
+        let check = sim.check(200, &design(&sim, 200, slot)).expect("checks");
+        assert_eq!((check.nx, check.ny), (sim.heights(200).nx, sim.heights(200).ny));
+        assert_eq!(check.gouge_area, 0.0);
+        assert_eq!(check.left_area, 0.0);
+        assert!((check.part_area - 800.0).abs() < 4.0, "{}", check.part_area);
+        assert!(check.class.iter().all(|c| *c == Check::Ok));
+    }
+
+    #[test]
+    fn the_check_finds_gouges_and_stock_left_above_the_design() {
+        let t = tool(Shape::FlatEndMill, 2.0, 20.0);
+        let sim = run(&t, &groove(5.0));
+        // Designed: a slot 6 deep and 3 wide along the groove, and no part past x = 38.
+        let top = |x: f64, y: f64| (x < 38.0).then(|| if (8.5..=11.5).contains(&y) && (5.0..=35.0).contains(&x) { 4.0 } else { 10.0 });
+        let check = sim.check(200, &design(&sim, 200, top)).expect("checks");
+        // The groove floor is 1 mm above the slot's: stock left all along it, nowhere gouged
+        // except the cutter's round ends, which run past the slot's square ones.
+        assert!((check.left_depth - 6.0).abs() < 1e-3, "{}", check.left_depth);
+        assert!(check.left_area > 30.0 * 3.0 * 0.9, "{}", check.left_area);
+        assert!((check.gouge_depth - 5.0).abs() < 1e-3, "{}", check.gouge_depth);
+        assert!(check.gouge_area > 1.0 && check.gouge_area < 4.0, "{}", check.gouge_area);
+        assert!((check.part_area - 38.0 * 20.0).abs() < 4.0, "{}", check.part_area);
+        assert!(check.class.contains(&Check::Outside));
+        // Every column coloured as stock left is drawn above the design (none at a wall's foot).
+        let (shown, tops) = (sim.heights(200), design(&sim, 200, top));
+        for ((class, z), want) in check.class.iter().zip(&shown.z).zip(&tops) {
+            if *class == Check::Left {
+                assert!(f64::from(*z) > want.unwrap_or(f64::INFINITY) + CHECK_TOLERANCE);
+            }
+        }
+        // At the start, before any cut, all the slot is stock left.
+        let fresh = Simulation::new(&stock(), &[&t], &groove(5.0), 200_000).expect("simulates");
+        let check = fresh.check(200, &design(&fresh, 200, top)).expect("checks");
+        assert_eq!(check.gouge_area, 0.0);
+        assert!((check.left_depth - 6.0).abs() < 1e-3);
+        // The wrong number of heights is refused.
+        assert!(fresh.check(200, &[Some(1.0)]).is_err());
+    }
+
     #[test]
     fn posted_contour_pocket_adaptive_and_drilling_cut_cleanly() {
         use crate::operation::{Adaptive, Contour, Drill, Pocket};
@@ -735,7 +921,8 @@ mod tests {
         let tools = [&small, &six, &small, &twist, &six];
         let ops: Vec<PostOperation> =
             paths.iter().zip(tools).enumerate().map(|(i, (path, tool))| PostOperation { name: ["a", "b", "c", "d", "e"][i], tool, path }).collect();
-        let program = grbl(&PostInput { title: "test", zero_notes: &[], origin: [0.0, 0.0, top], safe_z: top + 5.0, operations: &ops }).expect("posts");
+        let program =
+            grbl(&PostInput { title: "test", zero_notes: &[], origin: [0.0, 0.0, top], safe_z: top + 5.0, operations: &ops }).expect("posts");
         assert!(program.moves.iter().any(|(op, _)| *op == 4), "every operation's motions are recorded");
         let mut sim = Simulation::new(&stock, &tools, &program.moves, 0).expect("simulates");
         sim.run_to(f64::INFINITY);
