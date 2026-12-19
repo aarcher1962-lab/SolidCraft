@@ -9,7 +9,7 @@ git pull origin arlen
 ```powershell
 cargo run --release -p solidcraft
 ```
-Or both in one go: `.\scripts\arlen-pull-and-run.ps1` (if Windows blocks scripts: `powershell -ExecutionPolicy Bypass -File .\scripts\arlen-pull-and-run.ps1`).
+Or double-click `arlen-pull-and-run.cmd` in `C:\Dev\solidcraft` (it runs the script below and waits for a key at the end so errors stay on screen). Or both in one go from PowerShell: `.\scripts\arlen-pull-and-run.ps1` (if Windows blocks scripts: `powershell -ExecutionPolicy Bypass -File .\scripts\arlen-pull-and-run.ps1`).
 
 ## Where things live
 - `crates/feature-machining`: the project model and toolpath maths on plain values. No UI, no kernel.
